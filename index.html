@@ -32,7 +32,7 @@
       radial-gradient(1100px 600px at 85% -10%, var(--grad-a), transparent 60%),
       radial-gradient(900px 700px at -10% 25%, var(--grad-b), transparent 55%),
       linear-gradient(160deg, var(--grad-c), var(--grad-a) 55%, var(--grad-b));
-    min-height:100dvh;
+    min-height:calc(100dvh / var(--ui-zoom,1));
   }
   .amr-root[data-accent="mint"]{--accent:#0aa06e;--accent-deep:#067a54;--accent2:#0e7fe0;--grad-a:#c9f7e3;--grad-b:#cdeaff}
   .amr-root[data-accent="violet"]{--accent:#6d5df0;--accent-deep:#4c3fd6;--accent2:#17b978;--grad-a:#ddd6ff;--grad-b:#cdeaff}
@@ -78,7 +78,7 @@
   .badge{background:var(--danger);color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:700}
   .truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .sheet-back{position:fixed;inset:0;z-index:50;display:flex;align-items:flex-end;justify-content:center;background:rgba(4,38,63,.45);backdrop-filter:blur(4px)}
-  .sheet{width:100%;max-height:92dvh;overflow-y:auto;border-radius:22px 22px 0 0;padding:20px;padding-bottom:max(20px,env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
+  .sheet{width:100%;max-height:calc(92dvh / var(--ui-zoom,1));overflow-y:auto;border-radius:22px 22px 0 0;padding:20px;padding-bottom:max(20px,env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
   @media (min-width:640px){.sheet-back{align-items:center;padding:24px}.sheet{max-width:512px;border-radius:22px}.sheet.wide{max-width:672px}}
   .msg-card{cursor:pointer;padding:16px;transition:transform .15s} .msg-card:active{transform:scale(.99)}
   .avatar{width:44px;height:44px;flex:none;border-radius:16px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff}
@@ -95,11 +95,13 @@
   .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
   .grid4 .btn-primary,.grid4 .btn-ghost{padding-inline:6px}
   @media (max-width:380px){.grid4{grid-template-columns:repeat(2,1fr)}}
+  body.sheet-open{overflow:hidden}
+  img{max-width:100%}
 </style>
 </head>
 <body>
 <div class="amr-root" id="root" data-theme="auto" data-accent="ocean">
-  <div id="toasts" style="pointer-events:none;position:fixed;inset-inline:0;top:12px;z-index:60;display:flex;flex-direction:column;align-items:center;gap:8px;padding:0 16px"></div>
+  <div id="toasts" aria-live="polite" style="pointer-events:none;position:fixed;inset-inline:0;top:12px;z-index:60;display:flex;flex-direction:column;align-items:center;gap:8px;padding:0 16px"></div>
   <div id="app"></div>
   <div id="modal"></div>
 </div>
@@ -183,6 +185,7 @@ function durationLabel(h) {
 }
 function countdownText(expiresAt, now) {
   var diff = new Date(expiresAt).getTime() - now;
+  if (!isFinite(diff)) return "";
   if (diff <= 0) return "انتهت مدة الاستقبال";
   var mins = Math.floor(diff / 60000), days = Math.floor(mins / 1440),
       hours = Math.floor((mins % 1440) / 60), m = mins % 60;
@@ -194,6 +197,7 @@ function countdownText(expiresAt, now) {
 }
 function timeAgo(iso, now) {
   var diff = now - new Date(iso).getTime();
+  if (!isFinite(diff) || diff < 0) return "دلوقتي";
   if (diff < 60000) return "دلوقتي";
   var mins = Math.floor(diff / 60000);
   if (mins < 60) return "من " + mins + " دقيقة";
@@ -205,6 +209,7 @@ function timeAgo(iso, now) {
   return new Date(iso).toLocaleDateString(i18nActive() ? "en-GB" : "ar-EG", { day: "numeric", month: "short", year: "numeric" });
 }
 function fullDate(iso) {
+  if (!isFinite(new Date(iso).getTime())) return "";
   return new Date(iso).toLocaleString(i18nActive() ? "en-GB" : "ar-EG", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 function copyText(text) {
@@ -223,6 +228,7 @@ function fallbackCopy(text) {
   } catch (e) { return false; }
 }
 function downloadFile(filename, content, mime) {
+  filename = String(filename || "download").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-").slice(0, 120) || "download";
   var blob = new Blob([content], { type: mime });
   var url = URL.createObjectURL(blob);
   var a = document.createElement("a");
@@ -230,11 +236,14 @@ function downloadFile(filename, content, mime) {
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
 }
+var beepCtx = null;
 function beep() {
   try {
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
-    var ctx = new AC();
+    if (!beepCtx) beepCtx = new AC();
+    var ctx = beepCtx;
+    if (ctx.state === "suspended") ctx.resume();
     [[880, 0], [1318, 0.16]].forEach(function (p) {
       var osc = ctx.createOscillator(), gain = ctx.createGain();
       osc.frequency.value = p[0]; osc.type = "sine";
@@ -246,33 +255,230 @@ function beep() {
     });
   } catch (e) { /* best effort */ }
 }
+function decodeEntities(str) {
+  return String(str == null ? "" : str)
+    .replace(/&#x([0-9a-fA-F]+);/g, function (m, h) {
+      var n = parseInt(h, 16); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : " ";
+    })
+    .replace(/&#(\d+);/g, function (m, d) {
+      var n = parseInt(d, 10); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : " ";
+    })
+    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&apos;|&#39;/gi, "'")
+    .replace(/&zwnj;|&zwj;|&rlm;|&lrm;/gi, "");
+}
 function stripHtml(html) {
-  return String(html || "")
+  return decodeEntities(String(html || "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'").replace(/\s+/g, " ").trim();
+    .replace(/<head[\s\S]*?<\/head>/gi, " ")
+    .replace(/<\s*br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|tr|li|h[1-6]|table|section|article)>/gi, "\n")
+    .replace(/<[^>]+>/g, " "))
+    .replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+}
+function decodeMimeWords(str) {
+  return String(str || "").replace(/=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g, function (m, charset, enc, data) {
+    try {
+      var bytes;
+      if (enc.toLowerCase() === "b") {
+        var bin = atob(data); bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } else {
+        var qp = data.replace(/_/g, " ").replace(/=([0-9A-Fa-f]{2})/g, function (x, h) {
+          return String.fromCharCode(parseInt(h, 16));
+        });
+        bytes = new Uint8Array(qp.length);
+        for (var j = 0; j < qp.length; j++) bytes[j] = qp.charCodeAt(j) & 0xff;
+      }
+      return new TextDecoder(charset || "utf-8").decode(bytes);
+    } catch (e) { return m; }
+  }).replace(/\?=\s+=\?/g, "?==?");
 }
 function parseFrom(raw) {
+  raw = decodeMimeWords(raw);
   var m = String(raw || "").match(/^(.*?)\s*<([^>]+)>\s*$/);
   if (m) return { name: m[1].replace(/^"|"$/g, "").trim(), addr: m[2].trim() };
   return { name: "", addr: String(raw || "").trim() };
 }
-var CODE_KEYWORDS = /(code|otp|verification|verify|confirm|رمز|كود|التحقق|تأكيد|تفعيل|pin)/i;
-function extractCode(subject, text) {
-  var hay = subject + "\n" + String(text || "").slice(0, 4000);
-  var near = hay.match(new RegExp("(?:" + CODE_KEYWORDS.source + ")[^0-9]{0,40}(\\d{4,8})", "i"));
-  if (near && near[1]) return near[1];
-  var before = hay.match(/(\d{4,8})[^0-9]{0,30}(?:code|otp|رمز|كود)/i);
-  if (before && before[1]) return before[1];
-  var inSubject = subject.match(/\b(\d{4,8})\b/);
-  if (inSubject && inSubject[1] && CODE_KEYWORDS.test(subject)) return inSubject[1];
-  var sixes = [], re = /\b(\d{6})\b/g, mm;
-  while ((mm = re.exec(String(text || ""))) !== null) sixes.push(mm[1]);
-  var unique = sixes.filter(function (v, i) { return sixes.indexOf(v) === i; });
-  if (unique.length === 1) return unique[0];
-  return null;
+
+/* OTP-EXTRACTOR-START */
+function normalizeDigits(str) {
+  return decodeEntities(String(str == null ? "" : str))
+    .replace(/[٠-٩]/g, function (d) { return "٠١٢٣٤٥٦٧٨٩".indexOf(d); })
+    .replace(/[۰-۹]/g, function (d) { return "۰۱۲۳۴۵۶۷۸۹".indexOf(d); })
+    .replace(/[​-‏﻿]/g, "");
 }
+var CODE_KEYWORD_PATTERNS = [
+  [/(?:رمز|كود)\s+(?:التحقق|التأكيد|التفعيل|الدخول|الأمان|الامان)/g, 78],
+  [/(?:verification|security|confirmation|authentication|login|sign[-\s]?in|access)\s+code/g, 78],
+  [/one[-\s]?time\s+(?:password|code|pin|passcode)/g, 78],
+  [/كلمة\s+(?:المرور|السر)\s+(?:لمرة\s+واحدة|المؤقتة)/g, 72],
+  [/\botp\b/g, 72], [/\bpasscode\b/g, 70],
+  [/(?:رمز|كود)\s+(?:خاص|سري|مؤقت)/g, 62],
+  [/الرقم\s+السري/g, 55],
+  [/\bverification\b/g, 56], [/التحقق/g, 54],
+  [/\bverify\b/g, 52], [/\bconfirmation\b/g, 50],
+  [/\bpin\b/g, 50], [/التأكيد/g, 46], [/التفعيل/g, 46],
+  [/\bconfirm\b/g, 42], [/\bcode\b/g, 40],
+  [/كودك|رمزك/g, 44], [/كود/g, 40], [/رمز/g, 40]
+];
+var CODE_NEGATIVE_PATTERNS = [
+  [/(?:order|tracking|shipment|invoice|booking|reference|ticket|parcel)\s*(?:number|no\.?|#|id)?/g, 72],
+  [/(?:رقم\s+)?(?:الطلب|الشحنة|الفاتورة|الحجز|التذكرة|المرجع|المعاملة)/g, 72],
+  [/(?:total|amount|price|balance|payment|paid|charge|fee|discount|subtotal)/g, 68],
+  [/(?:المبلغ|الإجمالي|الاجمالي|السعر|الرصيد|الدفع|خصم|رسوم|قيمة)/g, 68],
+  [/(?:phone|call|whatsapp|contact|hotline|mobile)/g, 62],
+  [/(?:الهاتف|اتصل|للتواصل|واتساب|خدمة\s+العملاء)/g, 62],
+  [/(?:previous|old|expired|invalid)\s+(?:code|pin|otp)/g, 80, "before"],
+  [/(?:code|pin|otp)\s+(?:has\s+)?(?:expired|invalid)/g, 80, "after"],
+  [/\bexpired\b/g, 55, "after"],
+  [/(?:الكود|الرمز)\s+(?:السابق|القديم|المنتهي)/g, 80, "before"],
+  [/(?:منتهي|انتهت\s+صلاحيته)/g, 55, "after"],
+  [/(?:copyright|all\s+rights\s+reserved)/g, 90, "any"],
+  [/(?:حقوق\s+النشر|جميع\s+الحقوق\s+محفوظة)/g, 90, "any"]
+];
+function prominentHtmlText(html) {
+  var out = [], m;
+  var re1 = /<(h[1-3]|strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  while ((m = re1.exec(html)) !== null) { var t1 = stripHtml(m[2]); if (t1) out.push(t1); }
+  var re2 = /<([a-z][a-z0-9]*)\b[^>]*style\s*=\s*"[^"]*(?:font-size\s*:\s*(?:2[0-9]|[3-9][0-9])px|letter-spacing\s*:)[^"]*"[^>]*>([\s\S]*?)<\/\1>/gi;
+  while ((m = re2.exec(html)) !== null) { var t2 = stripHtml(m[2]); if (t2) out.push(t2); }
+  return out;
+}
+function extractCode(subject, text, html) {
+  subject = normalizeDigits(decodeMimeWords(subject || ""));
+  var body = normalizeDigits(text || "");
+  if (!body && html) body = stripHtml(html);
+  var segments = [
+    { text: subject, base: 22, kind: "subject" },
+    { text: body.slice(0, 12000), base: 0, kind: "body" }
+  ];
+  if (html) prominentHtmlText(String(html)).forEach(function (t) {
+    segments.push({ text: normalizeDigits(t), base: 38, kind: "prominent" });
+  });
+
+  var byCode = {};
+  segments.forEach(function (seg) {
+    var hay = seg.text;
+    if (!hay) return;
+    var lower = hay.toLowerCase();
+    var keywords = [];
+    CODE_KEYWORD_PATTERNS.forEach(function (kp) {
+      var re = new RegExp(kp[0].source, "gi"), m;
+      while ((m = re.exec(lower)) !== null) {
+        keywords.push({ start: m.index, end: m.index + m[0].length, weight: kp[1] });
+        if (m[0].length === 0) re.lastIndex++;
+      }
+    });
+    var negatives = [];
+    CODE_NEGATIVE_PATTERNS.forEach(function (np) {
+      var re = new RegExp(np[0].source, "gi"), m;
+      while ((m = re.exec(lower)) !== null) {
+        negatives.push({ start: m.index, end: m.index + m[0].length, weight: np[1], dir: np[2] || "before" });
+        if (m[0].length === 0) re.lastIndex++;
+      }
+    });
+
+    var candRe = /(^|[^\dA-Za-z])(\d(?:[ -]?\d){3,7})(?![\dA-Za-z])/g, cm;
+    while ((cm = candRe.exec(hay)) !== null) {
+      var raw = cm[2];
+      var start = cm.index + cm[1].length;
+      var end = start + raw.length;
+      var code = raw.replace(/[ -]/g, "");
+      if (code.length < 4 || code.length > 8) continue;
+      var before = hay.slice(Math.max(0, start - 70), start);
+      var after = hay.slice(end, end + 70);
+      var beforeLower = before.toLowerCase(), afterLower = after.toLowerCase();
+
+      /* part of a longer grouped number (phone, card, date with dashes) */
+      if (/\d[ -]$/.test(before) || /^[ -]\d/.test(after)) continue;
+      /* decimal / amount fraction */
+      if (/\d\.$/.test(before) || /^\.\d/.test(after)) continue;
+      /* date or time fragment: 12/12/2026, 2026-12-12, 14:30 */
+      if (/\d[/:.-]$/.test(before) || /^[/:.-]\d/.test(after)) continue;
+      if (/^\s*(?:%|٪|percent|بالمئة)/i.test(after)) continue;
+      /* inside a URL / email / id token */
+      var tokStart = start; while (tokStart > 0 && !/\s/.test(hay[tokStart - 1])) tokStart--;
+      var tokEnd = end; while (tokEnd < hay.length && !/\s/.test(hay[tokEnd])) tokEnd++;
+      var token = hay.slice(tokStart, tokEnd);
+      if (/@|:\/\/|www\.|[?&#=]|\.(?:com|net|org|io|cc|eg|sa|ae)\b/i.test(token)) continue;
+
+      var score = seg.base;
+      score += code.length === 6 ? 18 : code.length === 4 ? 10 : 12;
+      if (seg.kind === "body") {
+        if (start < 300) score += 8; else if (start < 1200) score += 4;
+        if (hay.length > 800 && start > hay.length * 0.85) score -= 14; /* footer */
+      }
+      /* standalone line */
+      var lineStart = hay.lastIndexOf("\n", start - 1) + 1;
+      var lineEnd = hay.indexOf("\n", end); if (lineEnd === -1) lineEnd = hay.length;
+      var line = hay.slice(lineStart, lineEnd).trim();
+      if (line === raw || line === raw + "." || line === raw + ":" || line === "(" + raw + ")") score += 36;
+
+      /* keyword proximity */
+      var bestKw = 0, nearestKwDist = Infinity;
+      keywords.forEach(function (k) {
+        var dist, between;
+        if (k.end <= start) { dist = start - k.end; between = lower.slice(k.end, start); }
+        else if (k.start >= end) { dist = k.start - end; between = lower.slice(end, k.start); }
+        else { dist = 0; between = ""; }
+        if (dist > 120) return;
+        nearestKwDist = Math.min(nearestKwDist, dist);
+        var factor = dist <= 16 ? 1 : dist <= 36 ? 0.86 : dist <= 72 ? 0.62 : 0.36;
+        var val = k.weight * factor;
+        if (/^\s*(?::|-|–|—|is|was|هو|هي|يكون)?\s*$/.test(between)) val += 12;
+        if (val > bestKw) bestKw = val;
+      });
+      score += bestKw;
+
+      /* negative contexts, unless a strong keyword is right next to it */
+      var negPenalty = 0;
+      negatives.forEach(function (n) {
+        if (n.dir === "before" && n.start >= end) return;
+        if (n.dir === "after" && n.end <= start) return;
+        var dist = n.end <= start ? start - n.end : n.start >= end ? n.start - end : 0;
+        if (dist <= 48) negPenalty = Math.max(negPenalty, n.weight * (dist <= 18 ? 1 : 0.75));
+      });
+      if (nearestKwDist <= 20 && bestKw >= 60 && negPenalty <= 75) negPenalty = Math.min(negPenalty, 18);
+      score -= negPenalty;
+
+      /* currency right beside the number */
+      if (/[$€£¥]\s*$/.test(before) || /^\s*(?:[$€£¥]|egp|usd|sar|aed|جنيه|ريال|درهم|دولار)/i.test(after) ||
+          /(?:egp|usd|sar|aed|جنيه|ريال|درهم|دولار)\s*$/i.test(before)) {
+        if (nearestKwDist > 20) score -= 70;
+      }
+      /* year-like */
+      var num = parseInt(code, 10);
+      if (code.length === 4 && num >= 1900 && num <= 2099) {
+        score -= nearestKwDist <= 20 ? 12 : 62;
+        if (/©|copyright|حقوق/.test(beforeLower + afterLower)) score -= 60;
+      }
+      /* month names beside it -> date */
+      if (/(?:january|february|march|april|may|june|july|august|september|october|november|december|يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)/.test(beforeLower.slice(-30) + " " + afterLower.slice(0, 30))) {
+        if (nearestKwDist > 20) score -= 55;
+      }
+      /* repeated / sequential decoys */
+      if (/^(\d)\1+$/.test(code) && nearestKwDist > 16) score -= 42;
+      if ((code === "123456" || code === "654321" || code === "1234" || code === "4321") && nearestKwDist > 16) score -= 26;
+
+      var prev = byCode[code];
+      if (!prev) byCode[code] = { code: code, score: score, count: 1 };
+      else { prev.count++; if (score > prev.score) prev.score = score; }
+    }
+  });
+
+  var ranked = Object.keys(byCode).map(function (k) {
+    var e = byCode[k];
+    e.score += Math.min(16, (e.count - 1) * 8);
+    return e;
+  }).sort(function (a, b) { return b.score - a.score; });
+  if (!ranked.length || ranked[0].score < 55) return null;
+  if (ranked.length > 1 && ranked[1].score >= 55 && ranked[0].score - ranked[1].score < 5 && ranked[0].score < 115) return null;
+  return ranked[0].code;
+}
+/* OTP-EXTRACTOR-END */
+
 function hashPassword(salt, password) {
   var data = salt + "::" + password;
   if (window.crypto && crypto.subtle && window.TextEncoder) {
@@ -298,20 +504,132 @@ function simpleHash(s) {
 function defaultSettings() {
   return { syncSeconds: 5, sound: true, notify: false, theme: "auto", accent: "ocean", defaultDurationHours: 168, fontSize: "medium", lang: "ar" };
 }
+function safeId(v) {
+  v = String(v == null ? "" : v);
+  return /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : uid();
+}
+function validIso(v, fallback) {
+  var t = new Date(v).getTime();
+  return isFinite(t) ? new Date(t).toISOString() : fallback;
+}
+function normalizeSettings(raw) {
+  var d = defaultSettings(), s = (raw && typeof raw === "object") ? raw : {};
+  var out = {
+    syncSeconds: [0, 3, 5, 10, 15, 30].indexOf(Number(s.syncSeconds)) !== -1 ? Number(s.syncSeconds) : d.syncSeconds,
+    sound: s.sound !== false,
+    notify: !!s.notify,
+    theme: ["auto", "light", "dark"].indexOf(s.theme) !== -1 ? s.theme : d.theme,
+    accent: ACCENTS.some(function (a) { return a.id === s.accent; }) ? s.accent : d.accent,
+    defaultDurationHours: DURATIONS.some(function (x) { return x.hours === Number(s.defaultDurationHours); })
+      ? Number(s.defaultDurationHours) : d.defaultDurationHours,
+    fontSize: ["small", "medium", "large"].indexOf(s.fontSize) !== -1 ? s.fontSize : d.fontSize,
+    lang: s.lang === "en" ? "en" : "ar"
+  };
+  return out;
+}
+function normalizeInbox(raw) {
+  if (!raw || typeof raw !== "object" || !raw.address) return null;
+  var now = new Date().toISOString();
+  var address = String(raw.address).trim().toLowerCase();
+  var localPart = String(raw.localPart || address.split("@")[0] || "").toLowerCase();
+  var domain = String(raw.domain || address.split("@")[1] || "").toLowerCase();
+  return {
+    id: safeId(raw.id), address: address, localPart: localPart, domain: domain,
+    provider: raw.provider === "maildrop" ? "maildrop" : "guerrilla",
+    secret: String(raw.secret || ""), label: String(raw.label || "").slice(0, 80),
+    createdAt: validIso(raw.createdAt, now),
+    expiresAt: validIso(raw.expiresAt, new Date(Date.now() + 168 * 3600000).toISOString()),
+    lastSyncAt: raw.lastSyncAt ? validIso(raw.lastSyncAt, null) : null,
+    lastError: raw.lastError ? String(raw.lastError) : null
+  };
+}
+function normalizeMessage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var bodyText = String(raw.bodyText || "");
+  var bodyHtml = String(raw.bodyHtml || "");
+  if (!bodyText && bodyHtml) bodyText = stripHtml(bodyHtml);
+  var subject = decodeMimeWords(String(raw.subject || ""));
+  /* Recompute the code with the current extractor: fixes codes stored
+     by the old, inaccurate detection. */
+  var code = (bodyText || bodyHtml || subject) ? extractCode(subject, bodyText, bodyHtml) : null;
+  if (!code && !bodyText && !bodyHtml && /^\d{4,8}$/.test(String(raw.code || ""))) code = String(raw.code);
+  return {
+    id: safeId(raw.id), inboxId: String(raw.inboxId || ""),
+    providerMsgId: String(raw.providerMsgId || ""),
+    provider: raw.provider === "guerrilla" || raw.provider === "maildrop" ? raw.provider : "",
+    fromAddr: String(raw.fromAddr || ""), fromName: decodeMimeWords(String(raw.fromName || "")),
+    subject: subject, bodyText: bodyText, bodyHtml: bodyHtml, code: code,
+    receivedAt: validIso(raw.receivedAt, new Date().toISOString()),
+    isRead: !!raw.isRead, isStarred: !!raw.isStarred,
+    incomplete: !!raw.incomplete,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : []
+  };
+}
+function normalizeUser(raw) {
+  if (!raw || typeof raw !== "object" || !raw.email) return null;
+  var inboxes = [], seenAddr = {}, seenInboxId = {};
+  (Array.isArray(raw.inboxes) ? raw.inboxes : []).forEach(function (i) {
+    var n = normalizeInbox(i);
+    if (!n || seenAddr[n.address]) return;
+    if (seenInboxId[n.id]) n.id = uid();
+    seenAddr[n.address] = true; seenInboxId[n.id] = true; inboxes.push(n);
+  });
+  var messages = [], seenMsg = {}, seenMsgId = {};
+  (Array.isArray(raw.messages) ? raw.messages : []).forEach(function (m) {
+    var n = normalizeMessage(m);
+    if (!n) return;
+    if (seenMsgId[n.id]) n.id = uid();
+    seenMsgId[n.id] = true;
+    if (n.providerMsgId) {
+      var key = n.inboxId + "|" + n.provider + "|" + n.providerMsgId;
+      if (seenMsg[key]) return;
+      seenMsg[key] = true;
+    }
+    messages.push(n);
+  });
+  return {
+    id: safeId(raw.id), name: String(raw.name || "").slice(0, 80),
+    email: String(raw.email).trim().toLowerCase(),
+    salt: String(raw.salt || ""), hash: String(raw.hash || ""),
+    settings: normalizeSettings(raw.settings),
+    inboxes: inboxes, messages: messages,
+    createdAt: validIso(raw.createdAt, new Date().toISOString())
+  };
+}
 function loadDB() {
   try {
     var raw = localStorage.getItem(DB_KEY);
-    if (raw) { var db = JSON.parse(raw); if (db && Array.isArray(db.users)) return db; }
+    if (raw) {
+      var db = JSON.parse(raw);
+      if (db && Array.isArray(db.users)) {
+        var users = [], seenIds = {};
+        db.users.forEach(function (u) {
+          var n = normalizeUser(u);
+          if (!n) return;
+          if (seenIds[n.id]) n.id = uid();
+          seenIds[n.id] = true; users.push(n);
+        });
+        var session = users.some(function (u) { return u.id === db.sessionUserId; }) ? db.sessionUserId : null;
+        return { users: users, sessionUserId: session };
+      }
+    }
   } catch (e) { /* corrupted -> fresh */ }
   return { users: [], sessionUserId: null };
 }
 var DB = loadDB();
-var saveTimer = null;
+var saveTimer = null, lastQuotaToast = 0;
 function saveDB() {
-  try { localStorage.setItem(DB_KEY, JSON.stringify(DB)); }
-  catch (e) { toast("مساحة المتصفح ممتلئة", "امسح رسائل قديمة أو صدّر نسخة احتياطية"); }
+  try { localStorage.setItem(DB_KEY, JSON.stringify(DB)); return true; }
+  catch (e) {
+    if (Date.now() - lastQuotaToast > 30000) {
+      lastQuotaToast = Date.now();
+      toast("مساحة المتصفح ممتلئة", "امسح رسائل قديمة أو صدّر نسخة احتياطية");
+    }
+    return false;
+  }
 }
 function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveDB, 250); }
+saveSoon(); /* persist normalized settings + recomputed codes */
 function currentUser() {
   for (var i = 0; i < DB.users.length; i++) if (DB.users[i].id === DB.sessionUserId) return DB.users[i];
   return null;
@@ -320,7 +638,8 @@ function currentUser() {
 /* ------------------------------------------------------------ ui state */
 var ui = {
   view: "inbox", selectedId: null, search: "", filter: "all",
-  authMode: "signup", showPw: false, copied: false, syncing: false
+  authMode: "signup", showPw: false, copied: false, syncing: false,
+  syncPromise: null, authBusy: false, sheetReturnFocus: null
 };
 var syncingInboxes = {};
 var lastAutoSync = 0;
@@ -328,14 +647,16 @@ var appEl = document.getElementById("app");
 var modalEl = document.getElementById("modal");
 var rootEl = document.getElementById("root");
 
-function toast(title, body) {
+function toast(title, body, bodyIsUserContent) {
   var box = document.getElementById("toasts");
   var el = document.createElement("div");
   el.className = "glass-strong toast-in";
   el.style.cssText = "width:100%;max-width:448px;padding:12px 16px;text-align:center;pointer-events:none";
   el.innerHTML = '<p class="bold" style="margin:0">' + esc(title) + "</p>" +
-    (body ? '<p class="small dim truncate" style="margin:2px 0 0">' + esc(body) + "</p>" : "");
+    (body ? '<p class="small dim truncate"' + (bodyIsUserContent ? " data-no-i18n" : "") +
+      ' style="margin:2px 0 0">' + esc(body) + "</p>" : "");
   box.appendChild(el);
+  if (typeof i18nActive === "function" && i18nActive()) translateAll(el);
   while (box.children.length > 3) box.removeChild(box.firstChild);
   setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 4500);
 }
@@ -344,18 +665,39 @@ function toast(title, body) {
 function fetchJson(url, opts) {
   opts = opts || {};
   var ctrl = ("AbortController" in window) ? new AbortController() : null;
-  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 20000) : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, opts.timeoutMs || 12000) : null;
   var o = { method: opts.method || "GET", headers: opts.headers || {} };
   if (opts.body) o.body = opts.body;
   if (ctrl) o.signal = ctrl.signal;
+  function done() { if (timer) clearTimeout(timer); }
   return fetch(url, o).then(function (res) {
-    if (timer) clearTimeout(timer);
     return res.text().then(function (text) {
+      done();
       var json = null;
       try { json = JSON.parse(text); } catch (e) { /* not json */ }
       return { status: res.status, json: json };
-    });
-  }, function (err) { if (timer) clearTimeout(timer); throw err; });
+    }, function (err) { done(); throw err; });
+  }, function (err) { done(); throw err; });
+}
+function runLimited(items, limit, fn) {
+  return new Promise(function (resolve) {
+    var results = new Array(items.length), next = 0, active = 0, finished = 0;
+    if (!items.length) return resolve(results);
+    function launch() {
+      while (active < limit && next < items.length) {
+        (function (i) {
+          active++;
+          Promise.resolve().then(function () { return fn(items[i], i); }).then(function (r) {
+            results[i] = r;
+          }, function () { results[i] = null; }).then(function () {
+            active--; finished++;
+            if (finished === items.length) resolve(results); else launch();
+          });
+        })(next++);
+      }
+    }
+    launch();
+  });
 }
 function guerrillaUrl(params) {
   var qs = Object.keys(params).map(function (k) {
@@ -378,87 +720,138 @@ function createAtProvider(provider, localPart, domain) {
   }
   return Promise.resolve({ address: localPart + "@" + domain, secret: "" });
 }
-function fetchGuerrilla(inbox, existingIds) {
+var guerrillaSessionChecked = {};
+function fetchGuerrilla(inbox, existingById) {
   var sid = inbox.secret || "";
-  return fetchJson(guerrillaUrl({ f: "get_email_address", lang: "en", sid_token: sid })).then(function (refresh) {
-    var r = refresh.json || {};
-    if (r.sid_token) sid = r.sid_token;
-    if (String(r.email_addr || "").toLowerCase() !== inbox.address) {
+  function refreshSession(force) {
+    var checkedAt = guerrillaSessionChecked[inbox.id] || 0;
+    if (sid && !force && Date.now() - checkedAt < 60000) return Promise.resolve();
+    return fetchJson(guerrillaUrl({ f: "get_email_address", lang: "en", sid_token: sid })).then(function (refresh) {
+      var r = refresh.json || {};
+      if (r.sid_token) sid = r.sid_token;
+      if (String(r.email_addr || "").toLowerCase() === inbox.address) {
+        guerrillaSessionChecked[inbox.id] = Date.now();
+        return null;
+      }
       return fetchJson(guerrillaUrl({ f: "set_email_user", email_user: inbox.localPart, lang: "en", sid_token: sid }))
-        .then(function (set) { if (set.json && set.json.sid_token) sid = set.json.sid_token; });
-    }
-  }).then(function () {
-    return fetchJson(guerrillaUrl({ f: "check_email", seq: "0", sid_token: sid }));
+        .then(function (set) {
+          if (set.json && set.json.sid_token) sid = set.json.sid_token;
+          var addr = String((set.json && set.json.email_addr) || "").toLowerCase();
+          if (addr !== inbox.address) throw new Error("guerrilla session address mismatch");
+          guerrillaSessionChecked[inbox.id] = Date.now();
+        });
+    });
+  }
+  function checkEmail() {
+    return fetchJson(guerrillaUrl({ f: "check_email", seq: "0", sid_token: sid })).then(function (res) {
+      if (res.status >= 400 || !res.json || !Array.isArray(res.json.list)) throw new Error("guerrilla " + res.status);
+      return res;
+    });
+  }
+  return refreshSession(false).then(checkEmail).catch(function (err) {
+    /* Session may have expired between refreshes: force one refresh + retry. */
+    delete guerrillaSessionChecked[inbox.id];
+    return refreshSession(true).then(checkEmail);
   }).then(function (res) {
-    if (res.status >= 400 || !res.json) throw new Error("guerrilla " + res.status);
-    var list = Array.isArray(res.json.list) ? res.json.list : [];
-    var jobs = [], out = [];
+    var list = res.json.list, out = [], seen = {}, detailJobs = [];
     list.forEach(function (item) {
       var id = String(item.mail_id || "");
       var from = parseFrom(item.mail_from || "");
-      if (!id || from.addr === "no-reply@guerrillamail.com") return;
-      var ts = typeof item.mail_timestamp === "number" ? item.mail_timestamp : 0;
+      if (!id || seen[id] || from.addr === "no-reply@guerrillamail.com") return;
+      seen[id] = true;
+      var ts = Number(item.mail_timestamp) || 0;
       var msg = {
         providerMsgId: id, fromAddr: from.addr, fromName: from.name,
-        subject: String(item.mail_subject || ""), bodyText: String(item.mail_excerpt || ""),
-        bodyHtml: "", receivedAt: ts > 0 ? new Date(ts * 1000).toISOString() : new Date().toISOString(),
+        subject: decodeMimeWords(String(item.mail_subject || "")),
+        bodyText: decodeEntities(String(item.mail_excerpt || "")),
+        bodyHtml: "", incomplete: false,
+        receivedAt: ts > 0 ? new Date(ts * 1000).toISOString() : new Date().toISOString(),
         attachments: []
       };
       out.push(msg);
-      if (!existingIds[id]) {
-        jobs.push(fetchJson(guerrillaUrl({ f: "fetch_email", email_id: id, sid_token: sid }))
-          .then(function (detail) {
-            if (detail.status < 400 && detail.json) {
-              var body = String(detail.json.mail_body || "");
-              if (body) {
-                if (/<[a-z][\s\S]*>/i.test(body)) { msg.bodyHtml = body; msg.bodyText = stripHtml(body); }
-                else msg.bodyText = body;
-              }
-              if (detail.json.mail_subject) msg.subject = String(detail.json.mail_subject);
-            }
-          }).catch(function () { /* keep excerpt */ }));
-      }
+      var existing = existingById[id];
+      if (!existing || existing.incomplete || !existing.bodyText) detailJobs.push(msg);
     });
-    return Promise.all(jobs).then(function () { return { messages: out, newSecret: sid }; });
+    return runLimited(detailJobs, 4, function (msg) {
+      return fetchJson(guerrillaUrl({ f: "fetch_email", email_id: msg.providerMsgId, sid_token: sid }))
+        .then(function (detail) {
+          if (detail.status >= 400 || !detail.json) { msg.incomplete = true; return; }
+          var body = String(detail.json.mail_body || "");
+          if (body) {
+            if (/<[a-z][\s\S]*>/i.test(body)) { msg.bodyHtml = body; msg.bodyText = stripHtml(body); }
+            else msg.bodyText = decodeEntities(body);
+          } else msg.incomplete = true;
+          if (detail.json.mail_subject) msg.subject = decodeMimeWords(String(detail.json.mail_subject));
+          var from = parseFrom(detail.json.mail_from || "");
+          if (from.addr) { msg.fromAddr = from.addr; msg.fromName = from.name; }
+        }).catch(function () { msg.incomplete = true; /* retried on next sync */ });
+    }).then(function () { return { messages: out, newSecret: sid }; });
   });
 }
-function fetchMaildrop(inbox, existingIds) {
+function cleanMaildropData(data) {
+  var text = String(data || "");
+  if (/^[\w-]+:\s/m.test(text.slice(0, 600)) && /content-type:/i.test(text.slice(0, 1200))) {
+    var splitAt = text.search(/\r?\n\r?\n/);
+    var head = splitAt === -1 ? "" : text.slice(0, splitAt);
+    var body = splitAt === -1 ? text : text.slice(splitAt).replace(/^\r?\n\r?\n/, "");
+    if (/quoted-printable/i.test(head)) {
+      body = body.replace(/=\r?\n/g, "").replace(/=([0-9A-Fa-f]{2})/g, function (m, h) {
+        return String.fromCharCode(parseInt(h, 16));
+      });
+      try { body = decodeURIComponent(escape(body)); } catch (e) { /* keep raw */ }
+    } else if (/base64/i.test(head)) {
+      try { body = decodeURIComponent(escape(atob(body.replace(/\s/g, "")))); } catch (e) { /* keep raw */ }
+    }
+    text = body;
+  }
+  return decodeEntities(text).trim();
+}
+function fetchMaildrop(inbox, existingById) {
   function gql(query, variables) {
     return fetchJson("https://api.maildrop.cc/graphql", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: query, variables: variables })
     }).then(function (res) {
-      if (res.status >= 400 || !res.json || !res.json.data) throw new Error("maildrop " + res.status);
+      if (res.status >= 400 || !res.json || !res.json.data ||
+          (Array.isArray(res.json.errors) && res.json.errors.length && !res.json.data.inbox && !res.json.data.message)) {
+        throw new Error("maildrop " + res.status);
+      }
       return res.json.data;
     });
   }
   return gql("query($m:String!){ inbox(mailbox:$m){ id mailfrom headerfrom subject date } }", { m: inbox.localPart })
     .then(function (data) {
       var list = Array.isArray(data.inbox) ? data.inbox : [];
-      var jobs = [], out = [];
+      var out = [], seen = {}, detailJobs = [];
       list.forEach(function (item) {
         var id = String(item.id || "");
-        if (!id) return;
+        if (!id || seen[id]) return;
+        seen[id] = true;
         var from = parseFrom(item.headerfrom || item.mailfrom || "");
         var created = new Date(item.date || "");
         var msg = {
           providerMsgId: id, fromAddr: from.addr, fromName: from.name,
-          subject: String(item.subject || ""), bodyText: "", bodyHtml: "",
+          subject: decodeMimeWords(String(item.subject || "")),
+          bodyText: "", bodyHtml: "", incomplete: false,
           receivedAt: isNaN(created.getTime()) ? new Date().toISOString() : created.toISOString(),
           attachments: []
         };
         out.push(msg);
-        if (!existingIds[id]) {
-          jobs.push(gql("query($m:String!,$id:String!){ message(mailbox:$m,id:$id){ id headerfrom subject date html data } }",
-            { m: inbox.localPart, id: id }).then(function (d) {
-              var m = d.message || {};
-              msg.bodyHtml = String(m.html || "");
-              msg.bodyText = msg.bodyHtml ? stripHtml(msg.bodyHtml) : String(m.data || "");
-              if (m.subject) msg.subject = String(m.subject);
-            }).catch(function () { /* keep header only */ }));
-        }
+        var existing = existingById[id];
+        if (!existing || existing.incomplete || !existing.bodyText) detailJobs.push(msg);
       });
-      return Promise.all(jobs).then(function () { return { messages: out }; });
+      return runLimited(detailJobs, 4, function (msg) {
+        return gql("query($m:String!,$id:String!){ message(mailbox:$m,id:$id){ id headerfrom subject date html data } }",
+          { m: inbox.localPart, id: msg.providerMsgId }).then(function (d) {
+            var m = d.message || {};
+            msg.bodyHtml = String(m.html || "");
+            msg.bodyText = msg.bodyHtml ? stripHtml(msg.bodyHtml) : cleanMaildropData(m.data);
+            if (!msg.bodyText && !msg.bodyHtml) msg.incomplete = true;
+            if (m.subject) msg.subject = decodeMimeWords(String(m.subject));
+            var from = parseFrom(m.headerfrom || "");
+            if (from.addr) { msg.fromAddr = from.addr; msg.fromName = from.name; }
+          }).catch(function () { msg.incomplete = true; /* retried on next sync */ });
+      }).then(function () { return { messages: out }; });
     });
 }
 
@@ -468,47 +861,66 @@ function inboxMessages(user, inboxId) {
 }
 function syncInbox(user, inbox, opts) {
   opts = opts || {};
-  if (syncingInboxes[inbox.id]) return Promise.resolve([]);
+  if (syncingInboxes[inbox.id]) return syncingInboxes[inbox.id];
   if (new Date(inbox.expiresAt).getTime() < Date.now()) return Promise.resolve([]);
-  syncingInboxes[inbox.id] = true;
-  var existingIds = {};
-  inboxMessages(user, inbox.id).forEach(function (m) { existingIds[m.providerMsgId] = true; });
+  var existingById = {};
+  inboxMessages(user, inbox.id).forEach(function (m) {
+    if (m.providerMsgId && (!m.provider || m.provider === inbox.provider)) existingById[m.providerMsgId] = m;
+  });
   var fetcher = inbox.provider === "guerrilla" ? fetchGuerrilla : fetchMaildrop;
-  return fetcher(inbox, existingIds).then(function (res) {
+  var promise = fetcher(inbox, existingById).then(function (res) {
     if (res.newSecret) inbox.secret = res.newSecret;
     inbox.lastSyncAt = new Date().toISOString();
     inbox.lastError = null;
-    var fresh = [];
+    var fresh = [], seen = {}, changed = 0;
     res.messages.forEach(function (m) {
-      if (existingIds[m.providerMsgId]) return;
+      if (!m.providerMsgId || seen[m.providerMsgId]) return;
+      seen[m.providerMsgId] = true;
+      var existing = existingById[m.providerMsgId];
       var bodyText = m.bodyText || (m.bodyHtml ? stripHtml(m.bodyHtml) : "");
+      if (existing) {
+        if ((existing.incomplete || !existing.bodyText) && (bodyText || m.bodyHtml)) {
+          existing.bodyText = bodyText;
+          existing.bodyHtml = m.bodyHtml || existing.bodyHtml;
+          if (m.subject) existing.subject = m.subject;
+          existing.code = extractCode(existing.subject, existing.bodyText, existing.bodyHtml);
+          existing.incomplete = !!m.incomplete;
+          existing.provider = inbox.provider;
+          changed++;
+        }
+        return;
+      }
       var row = {
-        id: uid(), inboxId: inbox.id, providerMsgId: m.providerMsgId,
+        id: uid(), inboxId: inbox.id, providerMsgId: m.providerMsgId, provider: inbox.provider,
         fromAddr: m.fromAddr, fromName: m.fromName, subject: m.subject,
         bodyText: bodyText, bodyHtml: m.bodyHtml || "",
-        code: extractCode(m.subject, bodyText),
+        code: extractCode(m.subject, bodyText, m.bodyHtml),
         receivedAt: m.receivedAt, isRead: false, isStarred: false,
-        attachments: m.attachments || []
+        incomplete: !!m.incomplete, attachments: m.attachments || []
       };
       user.messages.push(row);
+      existingById[m.providerMsgId] = row;
       fresh.push(row);
     });
-    saveSoon();
+    if (fresh.length || changed) saveDB(); else saveSoon();
+    fresh.updated = changed;
     return fresh;
   }).catch(function () {
     inbox.lastError = "المزامنة وقفت لحظيًا — بنحاول تاني تلقائيًا";
     saveSoon();
     return [];
   }).then(function (fresh) {
-    delete syncingInboxes[inbox.id];
+    if (syncingInboxes[inbox.id] === promise) delete syncingInboxes[inbox.id];
     if (fresh.length && !opts.quiet) announceNew(user, fresh);
     return fresh;
   });
+  syncingInboxes[inbox.id] = promise;
+  return promise;
 }
 function announceNew(user, fresh) {
   fresh.slice(0, 3).forEach(function (m) {
     toast(m.code ? "وصل كود التحقق: " + m.code : "وصلت رسالة جديدة 📩",
-      (m.fromName || m.fromAddr) + " — " + m.subject);
+      (m.fromName || m.fromAddr) + " — " + m.subject, true);
   });
   if (user.settings.sound) beep();
   if (user.settings.notify && "Notification" in window && Notification.permission === "granted") {
@@ -528,29 +940,39 @@ function activeInbox(user) {
 }
 function syncCurrent(manual) {
   var user = currentUser();
-  if (!user || ui.syncing) return Promise.resolve();
+  if (!user) return Promise.resolve(0);
+  if (ui.syncPromise) return ui.syncPromise;
   var targets = ui.view === "all"
     ? user.inboxes.slice()
     : (activeInbox(user) ? [activeInbox(user)] : []);
-  if (!targets.length) return Promise.resolve();
+  if (!targets.length) return Promise.resolve(0);
   ui.syncing = true; updateSyncUi();
-  var chain = Promise.resolve(), totalFresh = 0;
-  targets.forEach(function (inbox) {
-    chain = chain.then(function () {
-      return syncInbox(user, inbox).then(function (fresh) { totalFresh += fresh.length; });
+  lastAutoSync = Date.now();
+  var errorBefore = targets.map(function (i) { return i.lastError || ""; }).join("|");
+  var totalFresh = 0, totalUpdated = 0;
+  var promise = runLimited(targets, 3, function (inbox) {
+    return syncInbox(user, inbox).then(function (fresh) {
+      totalFresh += fresh.length; totalUpdated += fresh.updated || 0;
     });
-  });
-  return chain.then(function () {
+  }).then(function () {
+    var errorAfter = targets.map(function (i) { return i.lastError || ""; }).join("|");
     ui.syncing = false;
-    lastAutoSync = Date.now();
-    render();
-    if (manual && !totalFresh) toast("مفيش رسائل جديدة لسه", "المزامنة التلقائية شغالة وهتنبهك أول ما توصل رسالة");
+    if (ui.syncPromise === promise) ui.syncPromise = null;
+    if (currentUser() === user && (totalFresh > 0 || totalUpdated > 0 || errorAfter !== errorBefore)) render();
+    else updateSyncUi();
+    if (manual && !totalFresh && currentUser() === user) {
+      toast("مفيش رسائل جديدة لسه", "المزامنة التلقائية شغالة وهتنبهك أول ما توصل رسالة");
+    }
+    return totalFresh;
   });
+  ui.syncPromise = promise;
+  return promise;
 }
 function updateSyncUi() {
   var btns = document.querySelectorAll("[data-sync-btn]");
   btns.forEach(function (b) {
     b.disabled = ui.syncing;
+    b.setAttribute("aria-busy", String(ui.syncing));
     var svg = b.querySelector("svg");
     if (svg) svg.setAttribute("class", ui.syncing ? "spin" : "");
   });
@@ -570,7 +992,9 @@ function applyTheme(user) {
   }
   rootEl.setAttribute("data-theme", s.theme || "auto");
   rootEl.setAttribute("data-accent", s.accent || "ocean");
-  rootEl.style.zoom = s.fontSize === "small" ? "0.9" : s.fontSize === "large" ? "1.15" : "1";
+  var zoom = s.fontSize === "small" ? "0.9" : s.fontSize === "large" ? "1.15" : "1";
+  rootEl.style.zoom = zoom;
+  rootEl.style.setProperty("--ui-zoom", zoom);
   var en = s.lang === "en";
   document.documentElement.lang = en ? "en" : "ar";
   document.documentElement.dir = en ? "ltr" : "rtl";
@@ -579,19 +1003,50 @@ function applyTheme(user) {
   if (metaDesc) metaDesc.setAttribute("content", en
     ? "Amr Mail — fast temporary email for verification codes and sign-up messages, with the name, domain and duration you choose."
     : "Amr Mail — بريد مؤقت سريع لاستقبال أكواد التحقق ورسائل التسجيل، باسم ونطاق ومدة من اختيارك.");
-  if (en) translateAll(rootEl);
+  if (!en && typeof i18nObserver !== "undefined" && i18nObserver) i18nObserver.disconnect();
+}
+function captureFocusState(container) {
+  var el = document.activeElement;
+  if (!el || !container.contains(el)) return null;
+  var state = { id: el.id || "", selStart: null, selEnd: null };
+  ["data-filter", "data-rail", "data-star", "data-msg", "data-copy-code"].forEach(function (a) {
+    if (el.getAttribute && el.getAttribute(a)) { state.attr = a; state.value = el.getAttribute(a); }
+  });
+  try { state.selStart = el.selectionStart; state.selEnd = el.selectionEnd; } catch (e) { /* not a text field */ }
+  return state;
+}
+function restoreFocusState(container, state) {
+  if (!state) return;
+  var el = null;
+  if (state.id) el = document.getElementById(state.id);
+  if (!el && state.attr) {
+    container.querySelectorAll("[" + state.attr + "]").forEach(function (n) {
+      if (n.getAttribute(state.attr) === state.value) el = n;
+    });
+  }
+  if (!el || !container.contains(el)) return;
+  el.focus({ preventScroll: true });
+  if (state.selStart != null && el.setSelectionRange) {
+    try { el.setSelectionRange(state.selStart, state.selEnd); } catch (e) { /* ignore */ }
+  }
 }
 function render() {
   var user = currentUser();
+  var focusState = captureFocusState(appEl);
+  var scrollY = window.scrollY || 0;
+  var hadMain = !!document.getElementById("messages");
   applyTheme(user);
-  if (!user) { renderAuth(); return; }
-  renderMain(user);
+  if (!user) renderAuth(); else renderMain(user);
+  if (user && user.settings.lang === "en") translateAll(rootEl);
+  else if (!user && i18nActive()) translateAll(rootEl);
+  if (user && hadMain) window.scrollTo(0, scrollY);
+  restoreFocusState(appEl, focusState);
 }
 
 function renderAuth() {
   var mode = ui.authMode;
   appEl.innerHTML =
-  '<main style="max-width:448px;margin:0 auto;padding:40px 16px;min-height:100dvh;display:flex;flex-direction:column;justify-content:center">' +
+  '<main style="max-width:448px;margin:0 auto;padding:40px 16px;min-height:calc(100dvh / var(--ui-zoom,1));display:flex;flex-direction:column;justify-content:center">' +
     '<div class="rise" style="text-align:center">' +
       '<div class="logo-badge" style="width:80px;height:80px;border-radius:26px;margin:0 auto 16px;overflow:hidden;background:none">' + '<img src="' + ICON_URI + '" alt="Amr Mail" style="width:100%;height:100%;border-radius:26px;object-fit:cover;display:block" />' + "</div>" +
       '<h1 style="font-size:30px;margin:0">Amr Mail</h1>' +
@@ -605,10 +1060,10 @@ function renderAuth() {
       '<form id="auth-form" style="display:flex;flex-direction:column;gap:12px">' +
         (mode === "signup"
           ? '<div><label class="lbl" for="auth-name">الاسم (اختياري)</label>' +
-            '<input id="auth-name" class="field" placeholder="اسمك" autocomplete="name" /></div>'
+            '<input id="auth-name" class="field" placeholder="اسمك" autocomplete="name" maxlength="80" /></div>'
           : "") +
         '<div><label class="lbl" for="auth-email">البريد الإلكتروني</label>' +
-          '<input id="auth-email" class="field mono" dir="ltr" style="text-align:left" placeholder="you@example.com" autocomplete="email" inputmode="email" /></div>' +
+          '<input id="auth-email" class="field mono" dir="ltr" style="text-align:left" placeholder="you@example.com" autocomplete="email" inputmode="email" required maxlength="254" /></div>' +
         '<div><label class="lbl" for="auth-password">كلمة المرور</label>' +
           '<div style="position:relative">' +
             '<input id="auth-password" class="field mono" dir="ltr" style="text-align:left;padding-inline-end:52px" type="' + (ui.showPw ? "text" : "password") + '" placeholder="••••••••" autocomplete="' + (mode === "signup" ? "new-password" : "current-password") + '" />' +
@@ -637,8 +1092,10 @@ function renderAuth() {
     var name = nameEl ? nameEl.value : "";
     ui.showPw = !ui.showPw; render();
     document.getElementById("auth-email").value = email;
-    document.getElementById("auth-password").value = pw;
+    var pwEl = document.getElementById("auth-password");
+    pwEl.value = pw;
     var n2 = document.getElementById("auth-name"); if (n2) n2.value = name;
+    pwEl.focus(); try { pwEl.setSelectionRange(pw.length, pw.length); } catch (e) { /* ignore */ }
   };
   document.getElementById("auth-form").onsubmit = function (e) {
     e.preventDefault();
@@ -646,10 +1103,19 @@ function renderAuth() {
   };
 }
 function authError(msg) {
+  ui.authBusy = false;
   var el = document.getElementById("auth-error");
   if (el) { el.textContent = msg; el.style.display = "block"; }
+  var btn = document.getElementById("auth-submit");
+  if (btn && btn.disabled) {
+    btn.disabled = false;
+    btn.innerHTML = icon(ui.authMode === "signup" ? "userPlus" : "login", 20) +
+      (ui.authMode === "signup" ? " إنشاء حسابي" : " تسجيل الدخول");
+    if (i18nActive()) translateAll(btn);
+  }
 }
 function submitAuth() {
+  if (ui.authBusy) return;
   var mode = ui.authMode;
   var email = document.getElementById("auth-email").value.trim().toLowerCase();
   var password = document.getElementById("auth-password").value;
@@ -659,15 +1125,17 @@ function submitAuth() {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return authError("اكتب بريد إلكتروني صحيح");
   if (password.length < 6) return authError("كلمة المرور لازم تكون 6 حروف على الأقل");
   var btn = document.getElementById("auth-submit");
+  ui.authBusy = true;
   btn.disabled = true; btn.textContent = "لحظة واحدة…";
   var existing = null;
   DB.users.forEach(function (u) { if (u.email === email) existing = u; });
   if (mode === "signup") {
-    if (existing) { btn.disabled = false; render(); ui.authMode = "login"; render();
+    if (existing) { ui.authBusy = false; ui.authMode = "login"; render();
       document.getElementById("auth-email").value = email;
       return authError("الحساب ده موجود أصلًا في المتصفح ده — سجّل دخولك"); }
     var salt = uid() + uid();
     hashPassword(salt, password).then(function (hash) {
+      ui.authBusy = false;
       var user = {
         id: uid(), name: name, email: email, salt: salt, hash: hash,
         settings: defaultSettings(), inboxes: [], messages: [], createdAt: new Date().toISOString()
@@ -681,9 +1149,10 @@ function submitAuth() {
       autoCreateFirstInbox(user);
     });
   } else {
-    if (!existing) { btn.disabled = false; return authError("مفيش حساب بالإيميل ده في المتصفح ده — اعمل حساب جديد"); }
+    if (!existing) { return authError("مفيش حساب بالإيميل ده في المتصفح ده — اعمل حساب جديد"); }
     hashPassword(existing.salt, password).then(function (hash) {
-      if (hash !== existing.hash) { btn.disabled = false; return authError("كلمة المرور غلط، جرّب تاني"); }
+      if (hash !== existing.hash) { return authError("كلمة المرور غلط، جرّب تاني"); }
+      ui.authBusy = false;
       DB.sessionUserId = existing.id;
       saveDB();
       ui.view = "inbox"; ui.selectedId = null; ui.search = ""; ui.filter = "all";
@@ -731,7 +1200,7 @@ function renderMain(user) {
     (totalUnread ? ' <span class="badge">' + totalUnread + "</span>" : "") + "</button>";
   user.inboxes.forEach(function (i) {
     var on = ui.view === "inbox" && active && active.id === i.id;
-    rail += '<button type="button" class="chip" data-on="' + !!on + '" data-rail="' + i.id + '">' +
+    rail += '<button type="button" class="chip" data-on="' + !!on + '" data-rail="' + esc(i.id) + '">' +
       '<span class="mono truncate" data-no-i18n dir="ltr" style="max-width:170px">' + esc(i.label || i.address) + "</span>" +
       (unreadByInbox[i.id] ? ' <span class="badge">' + unreadByInbox[i.id] + "</span>" : "") + "</button>";
   });
@@ -809,7 +1278,7 @@ function renderMain(user) {
 
   appEl.innerHTML =
   '<main class="wrap">' +
-    '<header style="display:flex;align-items:center;gap:12px;padding:20px 0">' +
+    '<header style="display:flex;align-items:center;gap:12px;padding:20px 0;flex-wrap:wrap">' +
       '<div class="logo-badge" style="width:48px;height:48px;border-radius:16px;flex:none;overflow:hidden;background:none">' + '<img src="' + ICON_URI + '" alt="Amr Mail" style="width:100%;height:100%;border-radius:16px;object-fit:cover;display:block" />' + "</div>" +
       '<div style="min-width:0;flex:1">' +
         '<h1 style="font-size:20px;margin:0;line-height:1.3">Amr Mail</h1>' +
@@ -881,6 +1350,7 @@ function addressOf(user, inboxId) {
 function renderMessages(user) {
   var box = document.getElementById("messages");
   if (!box) return;
+  var focusState = captureFocusState(box);
   var now = Date.now();
   var messages = visibleMessages(user);
   var active = activeInbox(user);
@@ -897,11 +1367,12 @@ function renderMessages(user) {
         '<p class="bold" style="margin:12px 0 0">' + title + "</p>" +
         '<p class="small dim" style="margin:4px 0 0;line-height:1.7">' + hint + "</p>" +
       "</div>";
+    if (langEn(user)) translateAll(box);
     return;
   }
   box.innerHTML = messages.map(function (m) {
     var initial = ((m.fromName || m.fromAddr || "?").trim().charAt(0) || "?").toUpperCase();
-    return '<article class="glass rise msg-card" data-msg="' + m.id + '" role="button" tabindex="0" aria-label="فتح رسالة من ' + esc(m.fromName || m.fromAddr) + '">' +
+    return '<article class="glass rise msg-card" data-msg="' + esc(m.id) + '" role="button" tabindex="0" aria-label="فتح رسالة من ' + esc(m.fromName || m.fromAddr) + '">' +
       '<div style="display:flex;align-items:flex-start;gap:12px">' +
         '<div class="avatar" aria-hidden="true" style="background:' +
           (m.isRead ? "rgba(120,150,170,.55)" : "linear-gradient(135deg,var(--accent),var(--accent2))") + '">' + esc(initial) + "</div>" +
@@ -921,7 +1392,7 @@ function renderMessages(user) {
               : "") +
             (m.attachments && m.attachments.length ? '<span class="chip" style="min-height:36px;font-size:12px">📎 مرفقات</span>' : "") +
             '<span style="flex:1"></span>' +
-            '<button type="button" data-star="' + m.id + '" aria-label="' + (m.isStarred ? "إزالة النجمة" : "تمييز بنجمة") + '" ' +
+            '<button type="button" data-star="' + esc(m.id) + '" aria-label="' + (m.isStarred ? "إزالة النجمة" : "تمييز بنجمة") + '" ' +
               'style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;border-radius:12px;color:' + (m.isStarred ? "#f5b301" : "var(--dim)") + '">' +
               '<svg width="18" height="18" viewBox="0 0 24 24" fill="' + (m.isStarred ? "#f5b301" : "none") + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS.star + "</svg></button>" +
           "</div>" +
@@ -933,6 +1404,7 @@ function renderMessages(user) {
   box.querySelectorAll("[data-msg]").forEach(function (card) {
     card.addEventListener("click", function () { openMessage(user, card.getAttribute("data-msg")); });
     card.addEventListener("keydown", function (e) {
+      if (e.target !== card) return;
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openMessage(user, card.getAttribute("data-msg")); }
     });
   });
@@ -951,6 +1423,8 @@ function renderMessages(user) {
       saveSoon(); renderMessages(user);
     });
   });
+  if (langEn(user)) translateAll(box);
+  restoreFocusState(box, focusState);
 }
 
 function wireMain(user, active) {
@@ -983,11 +1457,17 @@ function wireMain(user, active) {
   }
   function copyAddress() {
     copyText(active.address).then(function (ok) {
-      if (ok) {
-        ui.copied = true; render();
-        toast("اتنسخ الإيميل ✅", active.address);
-        setTimeout(function () { ui.copied = false; render(); }, 2000);
-      } else toast("النسخ فشل، انسخ العنوان يدويًا");
+      if (!ok) return toast("النسخ فشل، انسخ العنوان يدويًا");
+      ui.copied = true;
+      var btn = document.getElementById("btn-copy");
+      if (btn) btn.innerHTML = icon("check", 19) + " اتنسخ";
+      if (langEn(user)) translateAll(appEl);
+      toast("اتنسخ الإيميل ✅", active.address);
+      setTimeout(function () {
+        ui.copied = false;
+        var b2 = document.getElementById("btn-copy");
+        if (b2) { b2.innerHTML = icon("copy", 19) + " نسخ"; if (langEn(user)) translateAll(b2); }
+      }, 2000);
     });
   }
   on("hero-address", copyAddress);
@@ -1024,6 +1504,10 @@ function extendInbox(user, inbox, hours) {
 }
 /* ------------------------------------------------------------ sheets */
 function openSheet(title, bodyHtml, wide) {
+  if (!modalEl.innerHTML && document.activeElement && !modalEl.contains(document.activeElement)) {
+    ui.sheetReturnFocus = document.activeElement;
+  }
+  var focusWasInside = modalEl.contains(document.activeElement);
   modalEl.innerHTML =
     '<div class="sheet-back" id="sheet-back" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
       '<div class="glass-strong rise sheet' + (wide ? " wide" : "") + '" id="sheet">' +
@@ -1037,10 +1521,23 @@ function openSheet(title, bodyHtml, wide) {
   document.getElementById("sheet-back").addEventListener("click", function (e) {
     if (e.target.id === "sheet-back") closeSheet();
   });
-  return document.getElementById("sheet");
+  document.body.classList.add("sheet-open");
+  var sheetEl = document.getElementById("sheet");
+  if (i18nActive()) translateAll(modalEl);
+  if (!focusWasInside) document.getElementById("sheet-close").focus({ preventScroll: true });
+  return sheetEl;
 }
-function closeSheet() { modalEl.innerHTML = ""; }
-document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeSheet(); });
+function closeSheet() {
+  modalEl.innerHTML = "";
+  document.body.classList.remove("sheet-open");
+  if (ui.sheetReturnFocus && document.contains(ui.sheetReturnFocus)) {
+    ui.sheetReturnFocus.focus({ preventScroll: true });
+  }
+  ui.sheetReturnFocus = null;
+}
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape" && modalEl.innerHTML) closeSheet();
+});
 
 function openConfirm(title, body, confirmLabel, onConfirm) {
   var sheet = openSheet(title,
@@ -1105,7 +1602,7 @@ function openCreate(user, editing) {
       "</div>" +
       "<div>" +
         '<label class="lbl" for="inbox-label">اسم وصفي <span class="dim" style="font-weight:400">(اختياري، مثال: تسجيل فيسبوك)</span></label>' +
-        '<input id="inbox-label" class="field" placeholder="لإيه هتستخدم الإيميل ده؟" value="' + esc(state.label) + '" />' +
+        '<input id="inbox-label" class="field" placeholder="لإيه هتستخدم الإيميل ده؟" maxlength="80" value="' + esc(state.label) + '" />' +
       "</div>" +
       '<p id="create-error" class="err" role="alert" style="display:none;margin:0"></p>' +
       '<button type="button" class="btn-primary" id="create-save" style="width:100%;font-size:17px">' +
@@ -1148,7 +1645,7 @@ function openCreate(user, editing) {
     errEl.style.display = "none";
     var d = selectedDomain();
     var local = state.name.trim().toLowerCase() || randomName();
-    if (!/^[a-z0-9][a-z0-9._-]{1,30}$/.test(local)) {
+    if (!/^[a-z0-9](?:[a-z0-9._-]{0,29}[a-z0-9])?$/.test(local) || local.length < 2 || /\.\./.test(local)) {
       return fail("الاسم لازم يكون حروف إنجليزية وأرقام، من حرفين لـ 31 حرف");
     }
     var address = local + "@" + d.domain;
@@ -1162,6 +1659,7 @@ function openCreate(user, editing) {
       ? Promise.resolve({ address: address, secret: editing.secret })
       : createAtProvider(d.provider, local, d.domain);
     creation.then(function (res) {
+      if (!sheet.isConnected) return; /* user closed the sheet: cancel */
       var now = new Date();
       if (editing) {
         editing.address = res.address; editing.localPart = local;
@@ -1186,7 +1684,7 @@ function openCreate(user, editing) {
       }
       syncCurrent(false);
     }).catch(function (err) {
-      fail(err && err.message ? err.message : "حصلت مشكلة، جرّب تاني");
+      if (sheet.isConnected) fail(err && err.message ? err.message : "حصلت مشكلة، جرّب تاني");
     });
   };
 }
@@ -1233,7 +1731,8 @@ function openQr(address) {
     qr.make();
     box.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
     var svg = box.querySelector("svg");
-    if (svg) { svg.setAttribute("width", "210"); svg.setAttribute("height", "210"); }
+    if (svg) { svg.setAttribute("width", "210"); svg.setAttribute("height", "210");
+      svg.style.maxWidth = "100%"; svg.style.height = "auto"; }
   } catch (e) {
     box.innerHTML = '<p class="mono" dir="ltr" style="line-height:1.6;word-break:break-all;max-width:210px;text-align:center">' + esc(address) + "</p>";
   }
@@ -1242,6 +1741,8 @@ function openMessage(user, messageId) {
   var msg = null;
   user.messages.forEach(function (m) { if (m.id === messageId) msg = m; });
   if (!msg) return;
+  var freshCode = extractCode(msg.subject, msg.bodyText, msg.bodyHtml);
+  if (freshCode !== msg.code) { msg.code = freshCode; saveSoon(); }
   if (!msg.isRead) { msg.isRead = true; saveSoon(); }
   var view = msg.bodyHtml ? "html" : "text";
   var loadImages = false;
@@ -1260,7 +1761,7 @@ function openMessage(user, messageId) {
       (msg.code
         ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border-radius:24px;padding:16px 20px;color:#fff;background:linear-gradient(135deg,var(--accent),var(--accent2))">' +
             "<div><p class=\"small\" style=\"margin:0;opacity:.9\">كود التحقق</p>" +
-            '<p class="mono" dir="ltr" style="font-size:30px;font-weight:700;letter-spacing:.2em;margin:0;text-align:left">' + esc(msg.code) + "</p></div>" +
+            '<p class="mono" dir="ltr" style="font-size:clamp(22px,7vw,30px);font-weight:700;letter-spacing:.18em;margin:0;text-align:left;word-break:break-all">' + esc(msg.code) + "</p></div>" +
             '<button type="button" id="copy-code" style="display:flex;align-items:center;gap:8px;border-radius:16px;background:rgba(255,255,255,.25);color:#fff;padding:12px 16px;font-weight:700;min-height:48px">' +
               icon("copy", 18) + " نسخ الكود</button>" +
           "</div>"
@@ -1292,15 +1793,23 @@ function openMessage(user, messageId) {
           ? '<button type="button" class="btn-ghost" id="load-images" style="width:100%;margin-bottom:8px">🖼️ الصور الخارجية محجوبة لحماية خصوصيتك — اضغط لتحميلها</button>'
           : "") +
         '<iframe id="msg-frame" title="محتوى الرسالة" sandbox="allow-popups allow-popups-to-escape-sandbox" ' +
-          'style="height:46dvh;width:100%;border-radius:24px;border:1px solid var(--glass-border);background:#fff"></iframe>';
-      var html = loadImages ? msg.bodyHtml
-        : msg.bodyHtml.replace(/(<img[^>]*?)\ssrc=/gi, "$1 data-blocked-src=");
+          'style="height:calc(46dvh / var(--ui-zoom,1));width:100%;border-radius:24px;border:1px solid var(--glass-border);background:#fff"></iframe>';
+      var html = msg.bodyHtml
+        .replace(/<meta[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, "")
+        .replace(/<base[^>]*>/gi, "")
+        .replace(/<script[\s\S]*?<\/script>/gi, "");
+      if (!loadImages) {
+        html = html.replace(/(<img[^>]*?)\ssrc=/gi, "$1 data-blocked-src=")
+          .replace(/(<img[^>]*?)\ssrcset=/gi, "$1 data-blocked-srcset=")
+          .replace(/(<source[^>]*?)\ssrcset=/gi, "$1 data-blocked-srcset=")
+          .replace(/url\(\s*["']?https?:[^)]*\)/gi, "none");
+      }
       body.querySelector("#msg-frame").srcdoc =
         '<base target="_blank"><style>body{font-family:system-ui,sans-serif;padding:16px;color:#12212e;line-height:1.6;word-break:break-word}img{max-width:100%;height:auto}a{color:#0e7fe0}</style>' + html;
       var li = body.querySelector("#load-images");
       if (li) li.onclick = function () { loadImages = true; renderBody(); };
     } else {
-      body.innerHTML = '<div ' + (msg.bodyText ? "data-no-i18n " : "") + 'style="max-height:46dvh;overflow-y:auto;white-space:pre-wrap;border-radius:24px;background:rgba(0,0,0,.04);padding:16px;line-height:2">' +
+      body.innerHTML = '<div ' + (msg.bodyText ? "data-no-i18n " : "") + 'style="max-height:calc(46dvh / var(--ui-zoom,1));overflow-y:auto;white-space:pre-wrap;border-radius:24px;background:rgba(0,0,0,.04);padding:16px;line-height:2">' +
         esc(msg.bodyText || "(الرسالة فاضية)") + "</div>";
     }
   }
@@ -1355,12 +1864,14 @@ function toggleRow(id, label, hint, on) {
 function openSettings(user) {
   var s = user.settings;
   var active = activeInbox(user);
+  var prevSheet = document.getElementById("sheet");
+  var prevScroll = prevSheet ? prevSheet.scrollTop : 0;
   var sheet = openSheet("الإعدادات",
     '<div style="display:flex;flex-direction:column;gap:24px">' +
       "<section>" +
         '<h3 style="margin:0 0 4px">الحساب</h3>' +
         '<p class="small dim" style="margin:0;line-height:1.7">' +
-          esc(user.name ? user.name + " — " : "") + '<span class="mono" dir="ltr">' + esc(user.email) + "</span></p>" +
+          '<span data-no-i18n>' + esc(user.name ? user.name + " — " : "") + "</span>" + '<span class="mono" dir="ltr">' + esc(user.email) + "</span></p>" +
         '<button type="button" class="btn-ghost" id="set-logout" style="width:100%;margin-top:12px">' + icon("logout", 18) + " تسجيل الخروج</button>" +
       "</section>" +
 
@@ -1479,8 +1990,17 @@ function openSettings(user) {
   sheet.querySelector("#set-notify").onclick = function () {
     var next = !s.notify;
     function apply() { s.notify = next; patchAndRefresh(); openSettings(user); }
+    if (next && "Notification" in window && Notification.permission === "denied") {
+      toast("الإشعارات محجوبة من المتصفح", "فعّلها من إعدادات الموقع في المتصفح");
+      return;
+    }
     if (next && "Notification" in window && Notification.permission === "default") {
-      Notification.requestPermission().then(apply, apply);
+      Notification.requestPermission().then(function (perm) {
+        if (perm !== "granted") {
+          toast("الإشعارات محجوبة من المتصفح", "فعّلها من إعدادات الموقع في المتصفح");
+          openSettings(user);
+        } else apply();
+      }, apply);
     } else apply();
   };
   sheet.querySelectorAll("[data-theme-opt]").forEach(function (btn) {
@@ -1543,22 +2063,39 @@ function openSettings(user) {
   fileEl.onchange = function () {
     var file = fileEl.files && fileEl.files[0];
     if (!file) return;
+    if (file.size > 12 * 1024 * 1024) { toast("الملف ده مش نسخة احتياطية صحيحة من Amr Mail"); return; }
     file.text().then(function (text) {
       var data = JSON.parse(text);
       if (!data || data.app !== "amr-mail" || !Array.isArray(data.inboxes) || !Array.isArray(data.messages)) {
         throw new Error("bad backup");
       }
       var addedInboxes = 0, addedMessages = 0;
-      data.inboxes.forEach(function (i) {
-        if (!i || !i.address) return;
-        var exists = user.inboxes.some(function (x) { return x.address === i.address; });
-        if (!exists) { user.inboxes.push(i); addedInboxes++; }
+      var idMap = {}; /* imported inbox id -> id in this account (by address) */
+      data.inboxes.slice(0, 200).forEach(function (i) {
+        var n = normalizeInbox(i);
+        if (!n) return;
+        var exists = null;
+        user.inboxes.forEach(function (x) { if (x.address === n.address) exists = x; });
+        if (exists) { idMap[String(i.id || "")] = exists.id; return; }
+        if (user.inboxes.some(function (x) { return x.id === n.id; })) n.id = uid();
+        user.inboxes.push(n); addedInboxes++;
+        idMap[String(i.id || "")] = n.id;
       });
       var known = {};
-      user.messages.forEach(function (m) { known[m.inboxId + "|" + m.providerMsgId] = true; });
-      data.messages.forEach(function (m) {
+      user.messages.forEach(function (m) {
+        if (m.providerMsgId) known[m.inboxId + "|" + m.provider + "|" + m.providerMsgId] = true;
+      });
+      data.messages.slice(0, 5000).forEach(function (m) {
         if (!m || !m.providerMsgId) return;
-        if (!known[m.inboxId + "|" + m.providerMsgId]) { user.messages.push(m); addedMessages++; }
+        var n = normalizeMessage(m);
+        if (!n) return;
+        n.inboxId = idMap[String(m.inboxId || "")] || n.inboxId;
+        if (!user.inboxes.some(function (x) { return x.id === n.inboxId; })) return; /* orphan */
+        var key = n.inboxId + "|" + n.provider + "|" + n.providerMsgId;
+        if (known[key]) return;
+        known[key] = true;
+        if (user.messages.some(function (x) { return x.id === n.id; })) n.id = uid();
+        user.messages.push(n); addedMessages++;
       });
       saveDB(); closeSheet(); render();
       toast("تم الاستيراد ✅", "اتضاف " + addedInboxes + " إيميل و" + addedMessages + " رسالة");
@@ -1575,8 +2112,10 @@ function openSettings(user) {
       user.salt = uid() + uid();
       return hashPassword(user.salt, next).then(function (newHash) {
         user.hash = newHash; saveDB();
-        sheet.querySelector("#pw-current").value = "";
-        sheet.querySelector("#pw-new").value = "";
+        if (sheet.isConnected) {
+          sheet.querySelector("#pw-current").value = "";
+          sheet.querySelector("#pw-new").value = "";
+        }
         toast("اتغيرت كلمة المرور ✅");
       });
     });
@@ -1592,11 +2131,14 @@ function openSettings(user) {
       toast("اتحذف الحساب نهائيًا");
     });
   };
+  if (prevScroll) sheet.scrollTop = prevScroll;
 }
 
 
 /* ------------------------------------------------------------ i18n (English) */
 var I18N_DICT = {
+  "الإشعارات محجوبة من المتصفح": "Notifications are blocked by the browser",
+  "فعّلها من إعدادات الموقع في المتصفح": "Enable them from the site settings in your browser",
   "ساعة": "1 hour",
   "6 ساعات": "6 hours",
   "12 ساعة": "12 hours",
@@ -1984,14 +2526,18 @@ setInterval(function () {
   var active = activeInbox(user);
   var cd = document.getElementById("countdown");
   if (cd && active && ui.view === "inbox") {
-    cd.textContent = countdownText(active.expiresAt, now);
+    var cdText = countdownText(active.expiresAt, now);
+    if (cd.textContent !== cdText && !(langEn(user) && i18nTranslateString(cdText) === cd.textContent)) cd.textContent = cdText;
     var bar = document.getElementById("progress-bar");
     if (bar) {
       var span = Math.max(1, new Date(active.expiresAt).getTime() - new Date(active.createdAt).getTime());
       bar.style.width = Math.min(100, Math.max(0, ((new Date(active.expiresAt).getTime() - now) / span) * 100)) + "%";
     }
     var ls = document.getElementById("last-sync");
-    if (ls && active.lastSyncAt) ls.textContent = "آخر مزامنة " + timeAgo(active.lastSyncAt, now);
+    if (ls && active.lastSyncAt) {
+      var lsText = "آخر مزامنة " + timeAgo(active.lastSyncAt, now);
+      if (ls.textContent !== lsText && !(langEn(user) && i18nTranslateString(lsText) === ls.textContent)) ls.textContent = lsText;
+    }
   }
   var secs = user.settings.syncSeconds;
   if (secs > 0 && !ui.syncing && now - lastAutoSync >= secs * 1000) {
@@ -2000,7 +2546,8 @@ setInterval(function () {
   }
 }, 1000);
 document.addEventListener("visibilitychange", function () {
-  if (!document.hidden && currentUser()) { lastAutoSync = 0; syncCurrent(false); }
+  var user = currentUser();
+  if (!document.hidden && user && user.settings.syncSeconds > 0) { lastAutoSync = 0; syncCurrent(false); }
 });
 </script>
 </body>
