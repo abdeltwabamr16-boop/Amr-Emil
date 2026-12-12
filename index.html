@@ -109,8 +109,10 @@
 "use strict";
 /* ================= Amr Mail (public, browser edition) =================
    Accounts, inboxes and messages live in this browser (localStorage).
-   Receiving runs through real free temp-mail providers that allow
-   browser access: Guerrilla Mail + maildrop.cc. Every synced message
+   Receiving runs through real free temp-mail providers: Guerrilla Mail
+   + maildrop.cc directly from the browser, and temp-mail.io / mail.tm /
+   catchmail.io through the site's own Cloudflare Worker proxy (they
+   block direct browser calls). Every synced message
    is copied here permanently; expiry only pauses receiving.        */
 
 var DB_KEY = "amr-mail-public-v1";
@@ -127,10 +129,71 @@ var ACCENTS = [
   { id: "violet", label: "بنفسجي", swatch: "linear-gradient(135deg,#6d5df0,#17b978)" },
   { id: "sunset", label: "برتقالي", swatch: "linear-gradient(135deg,#f0762b,#0e7fe0)" }
 ];
+var PROXY_BASE = "https://amr-emil.amr-mail.workers.dev";
+var PROVIDERS = ["guerrilla", "maildrop", "tempmail", "mailtm", "catchmail"];
+/* Static fallback list; temp-mail.io / mail.tm domains rotate, so the
+   picker refreshes them live through the proxy (refreshDomains). */
 var DOMAINS = [
   { provider: "guerrilla", domain: "guerrillamailblock.com", providerLabel: "خاص بجلسة سرية", isPublic: false },
-  { provider: "maildrop", domain: "maildrop.cc", providerLabel: "صندوق عام", isPublic: true }
+  { provider: "maildrop", domain: "maildrop.cc", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "tempmail", domain: "bwmyga.com", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "tempmail", domain: "ruutukf.com", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "tempmail", domain: "gmeenramy.com", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "tempmail", domain: "olipii.com", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "tempmail", domain: "ooynib.com", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "tempmail", domain: "tanpony.com", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "tempmail", domain: "ripelane.com", providerLabel: "صندوق عام", isPublic: true },
+  { provider: "mailtm", domain: "euploading.com", providerLabel: "خاص بكلمة مرور", isPublic: false },
+  { provider: "catchmail", domain: "catchmail.io", providerLabel: "صندوق عام", isPublic: true }
 ];
+function domainEntry(provider, domain) {
+  return { provider: provider, domain: domain,
+    providerLabel: provider === "mailtm" ? "خاص بكلمة مرور" : "صندوق عام",
+    isPublic: provider !== "mailtm" };
+}
+function applyDomainLists(lists) {
+  if (!lists || typeof lists !== "object") return false;
+  var changed = false;
+  [["tempmail", lists.tempmail], ["mailtm", lists.mailtm]].forEach(function (pair) {
+    var provider = pair[0], fresh = pair[1];
+    if (!Array.isArray(fresh) || !fresh.length) return;
+    fresh = fresh.map(function (d) { return String(d || "").toLowerCase(); })
+      .filter(function (d) { return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d); });
+    if (!fresh.length) return;
+    var current = DOMAINS.filter(function (d) { return d.provider === provider; })
+      .map(function (d) { return d.domain; }).join(",");
+    if (current === fresh.join(",")) return;
+    var insertAt = DOMAINS.findIndex(function (d) { return d.provider === provider; });
+    DOMAINS = DOMAINS.filter(function (d) { return d.provider !== provider; });
+    var entries = fresh.map(function (d) { return domainEntry(provider, d); });
+    if (insertAt === -1) insertAt = DOMAINS.length;
+    DOMAINS.splice.apply(DOMAINS, [insertAt, 0].concat(entries));
+    changed = true;
+  });
+  return changed;
+}
+var domainsRefreshPromise = null;
+function refreshDomains() {
+  if (domainsRefreshPromise) return domainsRefreshPromise;
+  try {
+    var cached = JSON.parse(localStorage.getItem("amr-mail-domains") || "null");
+    if (cached && cached.lists) applyDomainLists(cached.lists);
+    if (cached && Date.now() - cached.at < 3600000) return Promise.resolve(false);
+  } catch (e) { /* ignore cache */ }
+  domainsRefreshPromise = fetchJson(PROXY_BASE + "/api/domains", { timeoutMs: 8000 })
+    .then(function (res) {
+      if (res.status >= 400 || !res.json) return false;
+      var changed = applyDomainLists(res.json);
+      try {
+        localStorage.setItem("amr-mail-domains",
+          JSON.stringify({ at: Date.now(), lists: res.json }));
+      } catch (e) { /* ignore */ }
+      return changed;
+    })
+    .catch(function () { return false; })
+    .then(function (changed) { domainsRefreshPromise = null; return changed; });
+  return domainsRefreshPromise;
+}
 
 /* ------------------------------------------------------------ icons */
 var ICONS = {
@@ -175,6 +238,17 @@ function esc(s) {
   });
 }
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
+function hashString(str) {
+  var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (var i = 0; i < str.length; i++) {
+    var ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
+}
 function randomName() {
   var heads = ["amr", "mail", "box", "inbox", "fast", "blue", "green", "star", "nova", "wave", "sky", "cool"];
   return heads[Math.floor(Math.random() * heads.length)] + Math.floor(1000 + Math.random() * 90000);
@@ -535,7 +609,7 @@ function normalizeInbox(raw) {
   var domain = String(raw.domain || address.split("@")[1] || "").toLowerCase();
   return {
     id: safeId(raw.id), address: address, localPart: localPart, domain: domain,
-    provider: raw.provider === "maildrop" ? "maildrop" : "guerrilla",
+    provider: PROVIDERS.indexOf(raw.provider) !== -1 ? raw.provider : "guerrilla",
     secret: String(raw.secret || ""), label: String(raw.label || "").slice(0, 80),
     createdAt: validIso(raw.createdAt, now),
     expiresAt: validIso(raw.expiresAt, new Date(Date.now() + 168 * 3600000).toISOString()),
@@ -556,7 +630,7 @@ function normalizeMessage(raw) {
   return {
     id: safeId(raw.id), inboxId: String(raw.inboxId || ""),
     providerMsgId: String(raw.providerMsgId || ""),
-    provider: raw.provider === "guerrilla" || raw.provider === "maildrop" ? raw.provider : "",
+    provider: PROVIDERS.indexOf(raw.provider) !== -1 ? raw.provider : "",
     fromAddr: String(raw.fromAddr || ""), fromName: decodeMimeWords(String(raw.fromName || "")),
     subject: subject, bodyText: bodyText, bodyHtml: bodyHtml, code: code,
     receivedAt: validIso(raw.receivedAt, new Date().toISOString()),
@@ -705,7 +779,43 @@ function guerrillaUrl(params) {
   }).join("&");
   return "https://api.guerrillamail.com/ajax.php?" + qs;
 }
+function proxyJson(path, opts) {
+  return fetchJson(PROXY_BASE + path, opts).catch(function () {
+    throw new Error("خدمة النطاقات الإضافية مش متاحة دلوقتي — جرّب نطاق تاني أو حاول بعد شوية");
+  });
+}
 function createAtProvider(provider, localPart, domain) {
+  if (provider === "tempmail") {
+    return proxyJson("/api/tempmail/email/new", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: localPart, domain: domain })
+    }).then(function (res) {
+      var email = String((res.json && res.json.email) || "").toLowerCase();
+      if (res.status >= 400 || email !== localPart + "@" + domain) {
+        throw new Error("النطاق ده مش متاح دلوقتي، جرّب نطاق تاني");
+      }
+      return { address: email, secret: String(res.json.token || "") };
+    });
+  }
+  if (provider === "mailtm") {
+    var address = localPart + "@" + domain;
+    var password = uid() + uid() + "Aa1!";
+    return proxyJson("/api/mailtm/accounts", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: address, password: password })
+    }).then(function (res) {
+      if (res.status === 422) throw new Error("الاسم ده مستخدم على النطاق ده، جرّب اسم تاني");
+      if (res.status >= 400) throw new Error("النطاق ده مش متاح دلوقتي، جرّب نطاق تاني");
+      return proxyJson("/api/mailtm/token", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: address, password: password })
+      });
+    }).then(function (res) {
+      var token = res.json && res.json.token;
+      if (res.status >= 400 || !token) throw new Error("النطاق ده مش متاح دلوقتي، جرّب نطاق تاني");
+      return { address: address, secret: JSON.stringify({ password: password, token: token }) };
+    });
+  }
   if (provider === "guerrilla") {
     return fetchJson(guerrillaUrl({ f: "get_email_address", lang: "en" })).then(function (first) {
       var sid = first.json && first.json.sid_token;
@@ -855,6 +965,164 @@ function fetchMaildrop(inbox, existingById) {
     });
 }
 
+function fetchTempmail(inbox, existingById) {
+  return proxyJson("/api/tempmail/email/" + encodeURIComponent(inbox.address) + "/messages")
+    .then(function (res) {
+      if (res.status >= 400 || !Array.isArray(res.json)) throw new Error("tempmail " + res.status);
+      var out = [], seen = {};
+      res.json.forEach(function (item) {
+        if (!item || typeof item !== "object") return;
+        var from = parseFrom(String(item.from || ""));
+        var subject = decodeMimeWords(String(item.subject || ""));
+        var created = new Date(item.created_at || item.date || "");
+        var id = String(item.id || "") ||
+          "tm-" + hashString(from.addr + "|" + subject + "|" + (item.created_at || ""));
+        if (seen[id]) return;
+        seen[id] = true;
+        var bodyHtml = String(item.body_html || "");
+        var bodyText = String(item.body_text || "") || (bodyHtml ? stripHtml(bodyHtml) : "");
+        out.push({
+          providerMsgId: id, fromAddr: from.addr, fromName: from.name,
+          subject: subject, bodyText: bodyText, bodyHtml: bodyHtml,
+          incomplete: !bodyText && !bodyHtml,
+          receivedAt: isNaN(created.getTime()) ? new Date().toISOString() : created.toISOString(),
+          attachments: []
+        });
+      });
+      return { messages: out };
+    });
+}
+function mailtmSecret(inbox) {
+  try {
+    var parsed = JSON.parse(inbox.secret || "{}");
+    return { password: String(parsed.password || ""), token: String(parsed.token || "") };
+  } catch (e) { return { password: "", token: "" }; }
+}
+function fetchMailtm(inbox, existingById) {
+  var secret = mailtmSecret(inbox);
+  function list(token) {
+    return proxyJson("/api/mailtm/messages", { headers: { Authorization: "Bearer " + token } });
+  }
+  function retoken() {
+    if (!secret.password) return Promise.reject(new Error("mailtm no password"));
+    return proxyJson("/api/mailtm/token", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: inbox.address, password: secret.password })
+    }).then(function (res) {
+      var token = res.json && res.json.token;
+      if (res.status >= 400 || !token) throw new Error("mailtm token " + res.status);
+      secret.token = token;
+      return token;
+    });
+  }
+  var start = secret.token ? list(secret.token) : retoken().then(list);
+  return start.then(function (res) {
+    if (res.status === 401) return retoken().then(list);
+    return res;
+  }).then(function (res) {
+    if (res.status >= 400 || !res.json || !Array.isArray(res.json["hydra:member"])) {
+      throw new Error("mailtm " + res.status);
+    }
+    var out = [], seen = {}, detailJobs = [];
+    res.json["hydra:member"].forEach(function (item) {
+      var id = String((item && item.id) || "");
+      if (!id || seen[id]) return;
+      seen[id] = true;
+      var from = item.from || {};
+      var created = new Date(item.createdAt || "");
+      var msg = {
+        providerMsgId: id,
+        fromAddr: String(from.address || "").toLowerCase(),
+        fromName: decodeMimeWords(String(from.name || "")),
+        subject: decodeMimeWords(String(item.subject || "")),
+        bodyText: String(item.intro || ""), bodyHtml: "", incomplete: false,
+        receivedAt: isNaN(created.getTime()) ? new Date().toISOString() : created.toISOString(),
+        attachments: []
+      };
+      out.push(msg);
+      var existing = existingById[id];
+      if (!existing || existing.incomplete || !existing.bodyText) detailJobs.push(msg);
+    });
+    return runLimited(detailJobs, 4, function (msg) {
+      return proxyJson("/api/mailtm/messages/" + encodeURIComponent(msg.providerMsgId),
+        { headers: { Authorization: "Bearer " + secret.token } })
+        .then(function (detail) {
+          if (detail.status >= 400 || !detail.json) { msg.incomplete = true; return; }
+          var m = detail.json;
+          var html = Array.isArray(m.html) ? String(m.html[0] || "") : String(m.html || "");
+          msg.bodyHtml = html;
+          msg.bodyText = String(m.text || "") || (html ? stripHtml(html) : msg.bodyText);
+          if (!msg.bodyText && !msg.bodyHtml) msg.incomplete = true;
+          if (m.subject) msg.subject = decodeMimeWords(String(m.subject));
+          if (m.from && m.from.address) {
+            msg.fromAddr = String(m.from.address).toLowerCase();
+            msg.fromName = decodeMimeWords(String(m.from.name || ""));
+          }
+        }).catch(function () { msg.incomplete = true; /* retried on next sync */ });
+    }).then(function () {
+      return { messages: out, newSecret: JSON.stringify(secret) };
+    });
+  });
+}
+function catchmailBody(item) {
+  var body = (item && typeof item.body === "object" && item.body) ? item.body : {};
+  var html = String(body.html || item.body_html || item.html || "");
+  var text = String(body.text || item.body_text || item.text || "") ||
+    (html ? stripHtml(html) : "");
+  return { text: text, html: html };
+}
+function fetchCatchmail(inbox, existingById) {
+  return proxyJson("/api/catchmail/mailbox?address=" + encodeURIComponent(inbox.address))
+    .then(function (res) {
+      var list = res.json && (Array.isArray(res.json.messages) ? res.json.messages
+        : Array.isArray(res.json) ? res.json : null);
+      if (res.status >= 400 || !list) throw new Error("catchmail " + res.status);
+      var out = [], seen = {}, detailJobs = [];
+      list.forEach(function (item) {
+        if (!item || typeof item !== "object") return;
+        var fromRaw = typeof item.from === "string" ? item.from
+          : (item.from && (item.from.address || item.from.email)) || item.sender || item.from_address || "";
+        var from = parseFrom(String(fromRaw));
+        if (item.from && typeof item.from === "object" && item.from.name) {
+          from.name = decodeMimeWords(String(item.from.name));
+        }
+        var subject = decodeMimeWords(String(item.subject || ""));
+        var created = new Date(item.date || item.created_at || item.received_at || "");
+        var id = String(item.id || "") ||
+          "cm-" + hashString(from.addr + "|" + subject + "|" + (item.date || item.created_at || ""));
+        if (seen[id]) return;
+        seen[id] = true;
+        var body = catchmailBody(item);
+        var msg = {
+          providerMsgId: id, fromAddr: from.addr, fromName: from.name,
+          subject: subject, bodyText: body.text, bodyHtml: body.html, incomplete: false,
+          receivedAt: isNaN(created.getTime()) ? new Date().toISOString() : created.toISOString(),
+          attachments: []
+        };
+        out.push(msg);
+        var existing = existingById[id];
+        if (!existing || existing.incomplete || !existing.bodyText) detailJobs.push(msg);
+      });
+      return runLimited(detailJobs, 4, function (msg) {
+        return proxyJson("/api/catchmail/message/" + encodeURIComponent(msg.providerMsgId) +
+          "?mailbox=" + encodeURIComponent(inbox.address))
+          .then(function (detail) {
+            var m = detail.json && (detail.json.message || detail.json);
+            if (detail.status >= 400 || !m || typeof m !== "object") {
+              if (!msg.bodyText && !msg.bodyHtml) msg.incomplete = true;
+              return;
+            }
+            var body = catchmailBody(m);
+            if (body.text || body.html) { msg.bodyText = body.text; msg.bodyHtml = body.html; }
+            if (!msg.bodyText && !msg.bodyHtml) msg.incomplete = true;
+            if (m.subject) msg.subject = decodeMimeWords(String(m.subject));
+          }).catch(function () {
+            if (!msg.bodyText && !msg.bodyHtml) msg.incomplete = true;
+          });
+      }).then(function () { return { messages: out }; });
+    });
+}
+
 /* ------------------------------------------------------------ sync */
 function inboxMessages(user, inboxId) {
   return user.messages.filter(function (m) { return m.inboxId === inboxId; });
@@ -867,7 +1135,11 @@ function syncInbox(user, inbox, opts) {
   inboxMessages(user, inbox.id).forEach(function (m) {
     if (m.providerMsgId && (!m.provider || m.provider === inbox.provider)) existingById[m.providerMsgId] = m;
   });
-  var fetcher = inbox.provider === "guerrilla" ? fetchGuerrilla : fetchMaildrop;
+  var fetcher = inbox.provider === "guerrilla" ? fetchGuerrilla
+    : inbox.provider === "tempmail" ? fetchTempmail
+    : inbox.provider === "mailtm" ? fetchMailtm
+    : inbox.provider === "catchmail" ? fetchCatchmail
+    : fetchMaildrop;
   var promise = fetcher(inbox, existingById).then(function (res) {
     if (res.newSecret) inbox.secret = res.newSecret;
     inbox.lastSyncAt = new Date().toISOString();
@@ -1317,7 +1589,7 @@ function renderMain(user) {
 
     '<footer class="small dim" style="margin-top:32px;text-align:center;line-height:1.8">' +
       "رسائلك محفوظة في حسابك على المتصفح ده دائمًا ولا تُحذف إلا بإيدك.<br/>" +
-      "بعض المواقع بترفض البريد المؤقت — جرّب النطاق التاني لو حصل." +
+      "بعض المواقع بترفض البريد المؤقت — جرّب نطاق تاني لو حصل." +
     "</footer>" +
   "</main>";
 
@@ -1559,6 +1831,11 @@ function durationChips(selected, attr) {
 }
 
 function openCreate(user, editing) {
+  if (editing && !DOMAINS.some(function (d) {
+    return d.provider === editing.provider && d.domain === editing.domain;
+  })) {
+    DOMAINS.push(domainEntry(editing.provider, editing.domain));
+  }
   var state = {
     name: editing ? editing.localPart : "",
     domainKey: editing ? editing.provider + "|" + editing.domain : DOMAINS[0].provider + "|" + DOMAINS[0].domain,
@@ -1581,7 +1858,7 @@ function openCreate(user, editing) {
       "</div>" +
       "<div>" +
         '<label class="lbl" for="inbox-domain">النطاق</label>' +
-        '<select id="inbox-domain" class="field mono" dir="ltr" style="text-align:left">' +
+        '<select id="inbox-domain" class="field mono" dir="ltr" style="text-align:left;max-height:240px;overflow-y:auto" aria-label="النطاق">' +
           DOMAINS.map(function (d) {
             return '<option value="' + d.provider + "|" + d.domain + '"' +
               (state.domainKey === d.provider + "|" + d.domain ? " selected" : "") +
@@ -1590,7 +1867,7 @@ function openCreate(user, editing) {
         "</select>" +
         '<p id="domain-note" class="small dim" style="margin:8px 0 0;line-height:1.7"></p>' +
         '<p id="public-warn" class="warnbox" style="display:none;margin:8px 0 0">' +
-          "تنبيه: نطاق maildrop.cc صندوقه عام، أي حد يعرف العنوان يقدر يشوف رسائله. استخدمه للحاجات البسيطة بس.</p>" +
+          "تنبيه: النطاق ده صندوقه عام، أي حد يعرف العنوان يقدر يشوف رسائله. استخدمه للحاجات البسيطة بس.</p>" +
       "</div>" +
       '<div class="glass" style="border-radius:16px;padding:12px 16px;text-align:center">' +
         '<span class="mono bold" id="preview" dir="ltr" style="font-size:18px;word-break:break-all"></span>' +
@@ -1607,7 +1884,7 @@ function openCreate(user, editing) {
       '<p id="create-error" class="err" role="alert" style="display:none;margin:0"></p>' +
       '<button type="button" class="btn-primary" id="create-save" style="width:100%;font-size:17px">' +
         icon("mailPlus", 20) + (editing ? " حفظ التعديلات" : " إنشاء الإيميل") + "</button>" +
-      '<p class="small dim" style="text-align:center;margin:0;line-height:1.7">بعض المواقع بترفض نطاقات البريد المؤقت، لو حصل جرّب النطاق التاني.</p>' +
+      '<p class="small dim" style="text-align:center;margin:0;line-height:1.7">بعض المواقع بترفض نطاقات البريد المؤقت، لو حصل جرّب نطاق تاني من القائمة.</p>' +
     "</div>");
 
   var nameEl = sheet.querySelector("#inbox-name");
@@ -1619,7 +1896,9 @@ function openCreate(user, editing) {
       (state.name.trim().toLowerCase() || "اسم-عشوائي") + "@" + d.domain;
     sheet.querySelector("#domain-note").textContent = d.isPublic
       ? "نطاق سريع وبسيط، مناسب للأكواد العادية."
-      : "نطاق بجلسة سرية خاصة بيك، وهو الاختيار الأساسي للأكواد والتسجيلات.";
+      : d.provider === "mailtm"
+        ? "نطاق خاص بحساب وكلمة مرور، آمن للأكواد والتسجيلات."
+        : "نطاق بجلسة سرية خاصة بيك، وهو الاختيار الأساسي للأكواد والتسجيلات.";
     sheet.querySelector("#public-warn").style.display = d.isPublic ? "block" : "none";
     sheet.querySelectorAll("[data-duration]").forEach(function (btn) {
       btn.setAttribute("data-on", String(Number(btn.getAttribute("data-duration")) === state.duration));
@@ -1633,6 +1912,20 @@ function openCreate(user, editing) {
     state.name = randomName(); nameEl.value = state.name; refresh();
   };
   domainEl.onchange = function () { state.domainKey = domainEl.value; refresh(); };
+  refreshDomains().then(function (changed) {
+    if (!changed || !sheet.isConnected) return;
+    if (!DOMAINS.some(function (d) { return d.provider + "|" + d.domain === state.domainKey; })) {
+      var parts = state.domainKey.split("|");
+      DOMAINS.push(domainEntry(parts[0], parts[1]));
+    }
+    domainEl.innerHTML = DOMAINS.map(function (d) {
+      return '<option value="' + d.provider + "|" + d.domain + '"' +
+        (state.domainKey === d.provider + "|" + d.domain ? " selected" : "") +
+        ">@" + d.domain + "</option>";
+    }).join("");
+    domainEl.value = state.domainKey;
+    refresh();
+  });
   sheet.querySelectorAll("[data-duration]").forEach(function (btn) {
     btn.onclick = function () { state.duration = Number(btn.getAttribute("data-duration")); refresh(); };
   });
@@ -1959,7 +2252,7 @@ function openSettings(user) {
       '<section class="small dim" style="border-radius:24px;background:rgba(0,0,0,.04);padding:16px;line-height:1.9">' +
         '<p style="margin:0;display:flex;gap:8px;align-items:flex-start"><span style="flex:none;margin-top:4px">' + icon("qr", 17) + "</span>" +
         "رسائلك محفوظة في حسابك دائمًا ولا تُحذف تلقائيًا أبدًا. مدة الإيميل بتتحكم في استقبال رسائل جديدة بس، وتقدر تمددها أو تغيّر الاسم والنطاق في أي وقت من غير ما تخسر رسائلك.</p>" +
-        '<p style="margin:8px 0 0">بعض المواقع بترفض نطاقات البريد المؤقت — لو موقع رفض عنوان، جرّب النطاق التاني. ومتستخدمش البريد المؤقت في حسابات مهمة أو بنكية.</p>' +
+        '<p style="margin:8px 0 0">بعض المواقع بترفض نطاقات البريد المؤقت — لو موقع رفض عنوان، جرّب نطاق تاني. ومتستخدمش البريد المؤقت في حسابات مهمة أو بنكية.</p>' +
       "</section>" +
 
       "<section>" +
@@ -2161,6 +2454,14 @@ var I18N_DICT = {
   "برتقالي": "Orange",
   "خاص بجلسة سرية": "Private secret session",
   "صندوق عام": "Public inbox",
+  "خاص بكلمة مرور": "Private, password-protected",
+  "خدمة النطاقات الإضافية مش متاحة دلوقتي — جرّب نطاق تاني أو حاول بعد شوية": "The extra-domains service isn't available right now — try another domain or retry in a bit",
+  "النطاق ده مش متاح دلوقتي، جرّب نطاق تاني": "This domain isn't available right now, try another domain",
+  "الاسم ده مستخدم على النطاق ده، جرّب اسم تاني": "That name is taken on this domain, try another name",
+  "تنبيه: النطاق ده صندوقه عام، أي حد يعرف العنوان يقدر يشوف رسائله. استخدمه للحاجات البسيطة بس.": "Warning: this domain's inboxes are public — anyone who knows the address can see its messages. Use it only for simple things.",
+  "بعض المواقع بترفض نطاقات البريد المؤقت، لو حصل جرّب نطاق تاني من القائمة.": "Some sites reject temporary-email domains; if that happens, try another domain from the list.",
+  "بعض المواقع بترفض البريد المؤقت — جرّب نطاق تاني لو حصل.": "Some sites reject temporary email — try another domain if that happens.",
+  "بعض المواقع بترفض نطاقات البريد المؤقت — لو موقع رفض عنوان، جرّب نطاق تاني. ومتستخدمش البريد المؤقت في حسابات مهمة أو بنكية.": "Some sites reject temporary-email domains — if a site rejects an address, try another domain. And never use temporary email for important or banking accounts.",
   "انتهت مدة الاستقبال": "Receiving time ended",
   "متبقي أقل من دقيقة": "Less than a minute left",
   "دلوقتي": "Just now",
@@ -2267,6 +2568,7 @@ var I18N_DICT = {
   "تنبيه: نطاق maildrop.cc صندوقه عام، أي حد يعرف العنوان يقدر يشوف رسائله. استخدمه للحاجات البسيطة بس.": "Warning: maildrop.cc inboxes are public — anyone who knows the address can see its messages. Use it only for simple things.",
   "نطاق سريع وبسيط، مناسب للأكواد العادية.": "A fast, simple domain, fine for everyday codes.",
   "نطاق بجلسة سرية خاصة بيك، وهو الاختيار الأساسي للأكواد والتسجيلات.": "A domain with your own private secret session — the main choice for codes and sign-ups.",
+  "نطاق خاص بحساب وكلمة مرور، آمن للأكواد والتسجيلات.": "A private domain with its own account and password — safe for codes and sign-ups.",
   "مدة الاستقبال من دلوقتي": "Receiving duration from now",
   "مدة استقبال الرسائل": "Message receiving duration",
   "المدة دي لفترة استقبال رسائل جديدة بس، وتقدر تمددها في أي وقت. الرسائل اللي توصلك محفوظة في حسابك دائمًا ومش هتتحذف أبدًا.": "This duration is only for receiving new messages, and you can extend it any time. Messages you receive stay saved in your account forever and are never deleted.",
