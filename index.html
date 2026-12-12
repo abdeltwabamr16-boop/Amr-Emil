@@ -249,7 +249,7 @@ function hashString(str) {
   return (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
 }
 function randomName() {
-  var heads = ["amr", "mail", "box", "inbox", "fast", "blue", "green", "star", "nova", "wave", "sky", "cool"];
+  var heads = ["mail", "box", "inbox", "fast", "blue", "green", "star", "nova", "wave", "sky", "cool", "sun", "moon"];
   return heads[Math.floor(Math.random() * heads.length)] + Math.floor(1000 + Math.random() * 90000);
 }
 function durationLabel(h) {
@@ -1231,7 +1231,7 @@ function syncCurrent(manual) {
     if (ui.syncPromise === promise) ui.syncPromise = null;
     if (currentUser() === user && (totalFresh > 0 || totalUpdated > 0 || errorAfter !== errorBefore)) render();
     else updateSyncUi();
-    if (manual && !totalFresh && currentUser() === user) {
+    if (manual && !totalFresh && !errorAfter && currentUser() === user) {
       toast("مفيش رسائل جديدة لسه", "المزامنة التلقائية شغالة وهتنبهك أول ما توصل رسالة");
     }
     return totalFresh;
@@ -1354,8 +1354,16 @@ function renderAuth() {
     "</div>" +
   "</main>";
 
-  document.getElementById("tab-signup").onclick = function () { ui.authMode = "signup"; render(); };
-  document.getElementById("tab-login").onclick = function () { ui.authMode = "login"; render(); };
+  function switchAuthMode(next) {
+    var email = document.getElementById("auth-email").value;
+    var nameEl = document.getElementById("auth-name");
+    var name = nameEl ? nameEl.value : "";
+    ui.authMode = next; render();
+    document.getElementById("auth-email").value = email;
+    var n2 = document.getElementById("auth-name"); if (n2) n2.value = name;
+  }
+  document.getElementById("tab-signup").onclick = function () { switchAuthMode("signup"); };
+  document.getElementById("tab-login").onclick = function () { switchAuthMode("login"); };
   document.getElementById("toggle-pw").onclick = function () {
     var email = document.getElementById("auth-email").value;
     var pw = document.getElementById("auth-password").value;
@@ -1629,9 +1637,11 @@ function renderMessages(user) {
   if (!messages.length) {
     var title = ui.search.trim() ? "مفيش رسائل مطابقة للبحث"
       : ui.filter !== "all" ? "مفيش رسائل في التصنيف ده" : "لسه مفيش رسائل وصلت";
-    var hint = expired && ui.view === "inbox"
+    var hint = expired && ui.view === "inbox" && !ui.search.trim() && ui.filter === "all"
       ? "مدة الاستقبال خلصت، مدّد الإيميل عشان يستقبل رسائل جديدة. رسائلك المحفوظة هتفضل موجودة دائمًا."
-      : "انسخ الإيميل واستخدمه في أي موقع، وأول ما توصل رسالة أو كود هيظهر هنا فورًا مع تنبيه.";
+      : ui.search.trim() || ui.filter !== "all"
+        ? "جرّب كلمة بحث تانية أو غيّر التصنيف."
+        : "انسخ الإيميل واستخدمه في أي موقع، وأول ما توصل رسالة أو كود هيظهر هنا فورًا مع تنبيه.";
     box.innerHTML =
       '<div class="glass" style="padding:32px;text-align:center">' +
         '<img src="' + ICON_URI + '" alt="Amr Mail" style="width:56px;height:56px;border-radius:18px;object-fit:cover;display:inline-block" />' +
@@ -1851,7 +1861,7 @@ function openCreate(user, editing) {
       "<div>" +
         '<label class="lbl" for="inbox-name">اسم الإيميل <span class="dim" style="font-weight:400">(سيبه فاضي لاسم عشوائي)</span></label>' +
         '<div style="display:flex;gap:8px">' +
-          '<input id="inbox-name" class="field mono" dir="ltr" style="text-align:left;flex:1" placeholder="amr2026" autocomplete="off" value="' + esc(state.name) + '" />' +
+          '<input id="inbox-name" class="field mono" dir="ltr" style="text-align:left;flex:1" placeholder="name2026" autocomplete="off" value="' + esc(state.name) + '" />' +
           '<button type="button" class="icon-btn" id="random-name" aria-label="اسم عشوائي" style="width:50px;height:50px">' + icon("dices", 22) + "</button>" +
         "</div>" +
       "</div>" +
@@ -2508,6 +2518,7 @@ var I18N_DICT = {
   "الإيميل الحالي": "Current inbox",
   "انتهت مدة الاستقبال — الرسائل المحفوظة موجودة": "Receiving time ended — your saved messages are still here",
   "بيستقبل الرسائل دلوقتي": "Receiving messages now",
+  "بيستقبل الرسائل دلوقتي • مزامنة يدوية": "Receiving messages now • manual sync",
   "• مزامنة يدوية": "• Manual sync",
   "نسخ": "Copy",
   "اتنسخ": "Copied",
@@ -2524,6 +2535,7 @@ var I18N_DICT = {
   "لسه مفيش إيميلات": "No inboxes yet",
   "اعمل أول إيميل مؤقت ليك في ثواني، بالاسم والنطاق والمدة اللي تختارها.": "Create your first temporary inbox in seconds, with the name, domain and duration you choose.",
   "إنشاء إيميل": "Create inbox",
+  "إنشاء الإيميل": "Create inbox",
   "الكل": "All",
   "غير مقروءة": "Unread",
   "أكواد تحقق": "Verification codes",
@@ -2547,6 +2559,7 @@ var I18N_DICT = {
   "حذف نهائي": "Delete permanently",
   "اتحذف الإيميل ورسائله": "Inbox and its messages deleted",
   "مفيش رسائل مطابقة للبحث": "No messages match your search",
+  "جرّب كلمة بحث تانية أو غيّر التصنيف.": "Try a different search word or change the filter.",
   "مفيش رسائل في التصنيف ده": "No messages in this filter",
   "لسه مفيش رسائل وصلت": "No messages have arrived yet",
   "مدة الاستقبال خلصت، مدّد الإيميل عشان يستقبل رسائل جديدة. رسائلك المحفوظة هتفضل موجودة دائمًا.": "Receiving time is over — extend the inbox to receive new messages. Your saved messages will always stay.",
@@ -2681,6 +2694,7 @@ var I18N_PATTERNS = [
   [/^من (\d+) دقيقة$/, "$1 minutes ago"],
   [/^من (\d+) ساعة$/, "$1 hours ago"],
   [/^من (\d+) يوم$/, "$1 days ago"],
+  [/^بيستقبل الرسائل دلوقتي • مزامنة كل (\d+) ثواني$/, "Receiving messages now • syncs every $1 seconds"],
   [/مزامنة كل (\d+) ثواني/, "syncs every $1 seconds"],
   [/^المزامنة كل (\d+) ثواني$/, "Syncing every $1 seconds"],
   [/^أهلًا (.+)$/, "Hello $1"],
@@ -2826,6 +2840,12 @@ setInterval(function () {
   var now = Date.now();
   var active = activeInbox(user);
   var cd = document.getElementById("countdown");
+  if (cd && active && ui.view === "inbox" &&
+      new Date(active.expiresAt).getTime() < now && cd.textContent !== countdownText(active.expiresAt, now) &&
+      !(langEn(user) && i18nTranslateString(countdownText(active.expiresAt, now)) === cd.textContent)) {
+    render(); /* expiry crossed while viewing: refresh status line once */
+    return;
+  }
   if (cd && active && ui.view === "inbox") {
     var cdText = countdownText(active.expiresAt, now);
     if (cd.textContent !== cdText && !(langEn(user) && i18nTranslateString(cdText) === cd.textContent)) cd.textContent = cdText;
