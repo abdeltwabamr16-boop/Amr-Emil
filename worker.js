@@ -64,7 +64,7 @@ async function handleDomains() {
         }
       })
       .catch(() => {}),
-    fetch("https://api.mail.tm/domains")
+    fetch("https://api.mail.tm/domains", { headers: { "Accept": "application/ld+json", "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36" } })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         const members = j && j["hydra:member"];
@@ -113,7 +113,7 @@ async function handleApi(request, url) {
     const address = decodeURIComponent(m[1]).toLowerCase();
     if (!EMAIL_RE.test(address)) return jsonResponse({ error: "invalid_address" }, 400);
     return proxy(
-      "https://api.internal.temp-mail.io/api/v3/email/" + encodeURIComponent(address) + "/messages",
+      "https://api.internal.temp-mail.io/api/v3/email/" + address + "/messages" /* address validated by EMAIL_RE; upstream rejects %40 */,
       { method: "GET" }
     );
   }
@@ -128,7 +128,7 @@ async function handleApi(request, url) {
     }
     return proxy("https://api.mail.tm" + path.slice("/api/mailtm".length), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "Accept": "application/ld+json", "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36" },
       body: JSON.stringify({ address, password }),
     });
   }

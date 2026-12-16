@@ -575,7 +575,7 @@ function simpleHash(s) {
 }
 /* ------------------------------------------------------------ store */
 function defaultSettings() {
-  return { syncSeconds: 5, sound: true, notify: false, theme: "auto", accent: "ocean", defaultDurationHours: 168, fontSize: "medium", lang: "ar" };
+  return { syncSeconds: 3, sound: true, notify: false, theme: "auto", accent: "ocean", defaultDurationHours: 168, fontSize: "medium", lang: "ar" };
 }
 function safeId(v) {
   v = String(v == null ? "" : v);
@@ -588,7 +588,7 @@ function validIso(v, fallback) {
 function normalizeSettings(raw) {
   var d = defaultSettings(), s = (raw && typeof raw === "object") ? raw : {};
   var out = {
-    syncSeconds: [0, 3, 5, 10, 15, 30].indexOf(Number(s.syncSeconds)) !== -1 ? Number(s.syncSeconds) : d.syncSeconds,
+    syncSeconds: Number(s.syncSeconds) === 5 ? 3 : ([0, 3, 10, 15, 30].indexOf(Number(s.syncSeconds)) !== -1 ? Number(s.syncSeconds) : d.syncSeconds),
     sound: s.sound !== false,
     notify: !!s.notify,
     theme: ["auto", "light", "dark"].indexOf(s.theme) !== -1 ? s.theme : d.theme,
@@ -715,6 +715,7 @@ var ui = {
   syncPromise: null, authBusy: false, sheetReturnFocus: null
 };
 var syncingInboxes = {};
+var syncFailCounts = {};
 var lastAutoSync = 0;
 var appEl = document.getElementById("app");
 var modalEl = document.getElementById("modal");
@@ -738,7 +739,7 @@ function toast(title, body, bodyIsUserContent) {
 function fetchJson(url, opts) {
   opts = opts || {};
   var ctrl = ("AbortController" in window) ? new AbortController() : null;
-  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, opts.timeoutMs || 12000) : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, opts.timeoutMs || 8000) : null;
   var o = { method: opts.method || "GET", headers: opts.headers || {} };
   if (opts.body) o.body = opts.body;
   if (ctrl) o.signal = ctrl.signal;
@@ -965,7 +966,7 @@ function fetchMaildrop(inbox, existingById) {
 }
 
 function fetchTempmail(inbox, existingById) {
-  return proxyJson("/api/tempmail/email/" + encodeURIComponent(inbox.address) + "/messages")
+  return proxyJson("/api/tempmail/email/" + inbox.address + "/messages")
     .then(function (res) {
       if (res.status >= 400 || !Array.isArray(res.json)) throw new Error("tempmail " + res.status);
       var out = [], seen = {};
@@ -1139,7 +1140,11 @@ function syncInbox(user, inbox, opts) {
     : inbox.provider === "mailtm" ? fetchMailtm
     : inbox.provider === "catchmail" ? fetchCatchmail
     : fetchMaildrop;
-  var promise = fetcher(inbox, existingById).then(function (res) {
+  var attempt = function () { return fetcher(inbox, existingById); };
+  var promise = attempt().catch(function () {
+    return new Promise(function (r) { setTimeout(r, 700); }).then(attempt);
+  }).then(function (res) {
+    syncFailCounts[inbox.id] = 0;
     if (res.newSecret) inbox.secret = res.newSecret;
     inbox.lastSyncAt = new Date().toISOString();
     inbox.lastError = null;
@@ -1177,7 +1182,10 @@ function syncInbox(user, inbox, opts) {
     fresh.updated = changed;
     return fresh;
   }).catch(function () {
-    inbox.lastError = "المزامنة وقفت لحظيًا — بنحاول تاني تلقائيًا";
+    syncFailCounts[inbox.id] = (syncFailCounts[inbox.id] || 0) + 1;
+    if (syncFailCounts[inbox.id] >= 2) {
+      inbox.lastError = "المزامنة وقفت لحظيًا — بنحاول تاني تلقائيًا";
+    }
     saveSoon();
     return [];
   }).then(function (fresh) {
@@ -1213,15 +1221,13 @@ function syncCurrent(manual) {
   var user = currentUser();
   if (!user) return Promise.resolve(0);
   if (ui.syncPromise) return ui.syncPromise;
-  var targets = ui.view === "all"
-    ? user.inboxes.slice()
-    : (activeInbox(user) ? [activeInbox(user)] : []);
+  var targets = user.inboxes.slice(); /* all inboxes, parallel */
   if (!targets.length) return Promise.resolve(0);
   ui.syncing = true; updateSyncUi();
   lastAutoSync = Date.now();
   var errorBefore = targets.map(function (i) { return i.lastError || ""; }).join("|");
   var totalFresh = 0, totalUpdated = 0;
-  var promise = runLimited(targets, 3, function (inbox) {
+  var promise = runLimited(targets, 6, function (inbox) {
     return syncInbox(user, inbox).then(function (fresh) {
       totalFresh += fresh.length; totalUpdated += fresh.updated || 0;
     });
